@@ -117,8 +117,10 @@ def load_catalog(path, *, sort_rows_by_z=True) -> CatalogStore:
     """Load the frozen standardized pixelated-catalog inference contract.
 
     The consumed HDF5 surface is intentionally small: ``nside``, optional
-    ``z_depth``, and the padded ``zgals``, ``dzgals``, ``wgals``, ``ngals``
-    arrays. Rows are stably sorted over the real-galaxy prefix by default,
+    ``z_depth``, the padded ``zgals``, ``dzgals``, ``wgals``, ``ngals``
+    arrays and, for a pixel-subset catalog, an optional ``pixel_ids`` dataset
+    giving each row's global HEALPix id (absent means row ``r`` is pixel
+    ``r``). Rows are stably sorted over the real-galaxy prefix by default,
     matching the frozen inference loader. Arrays stay on the host; later model
     construction decides what is transferred to an accelerator.
 
@@ -143,6 +145,17 @@ def load_catalog(path, *, sort_rows_by_z=True) -> CatalogStore:
         ngals = np.asarray(handle["ngals"])
         dzgals = np.asarray(handle["dzgals"])
         wgals = np.asarray(handle["wgals"])
+        pixel_ids = (
+            np.asarray(handle["pixel_ids"], dtype=np.int64)
+            if "pixel_ids" in handle
+            else None
+        )
+
+    if pixel_ids is not None and pixel_ids.shape != (zgals.shape[0],):
+        raise ValueError(
+            f"{path}: {zgals.shape[0]} catalog rows but pixel_ids has shape "
+            f"{pixel_ids.shape}; they must match"
+        )
 
     try:
         z_depth = check_survey_depth(z_depth)
@@ -163,7 +176,7 @@ def load_catalog(path, *, sort_rows_by_z=True) -> CatalogStore:
         dzgals=dzgals,
         wgals=wgals,
         ngals=ngals,
-        unique_pixels=None,
+        unique_pixels=pixel_ids,
     )
     return CatalogStore(
         path=str(path),
