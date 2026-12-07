@@ -508,6 +508,29 @@ register_model(
 
 
 register_model(
+    "gwtc4_fiducial_bpl2peaks",
+    latex=r"\text{GWTC-4 Fiducial BPL+2G}",
+    # GWTC-4.0 (arXiv:2508.18083) uses the same Broken Power Law + 2 Peaks
+    # form and hyperparameters as GWTC-5.0, so this is the model class of
+    # gwtc5_fiducial_bpl2peaks with the same parameter ordering.
+    #
+    # Fiducial: marginal posterior MEDIANS of the LVK GWTC-4.0 data release
+    # run BBHMassSpinRedshift_BrokenPowerLawTwoPeaks_GaussianComponentSpins_
+    # PowerLawRedshift (3962 samples); gamma is the release's ``lamb``.
+    #
+    # mu_chi and sigma_chi are NOT release medians: the release models the
+    # component spins.  (0.0165, 0.1441) are the mean and standard deviation
+    # of chi_eff in a population drawn from that spin model (the 245,760
+    # Uchuu mock mergers).
+    fiducial=(
+        1.7283, 4.5117, 35.6223, 9.7637, 0.6492, 32.7629, 3.9181,
+        5.0586, 4.3207, 0.3610, 0.5861, 1.1710, 3.5511,
+        4.9101, 0.0165, 0.1441, 3.1657,
+    ),
+)(GWTC5FiducialBPL2PeaksPopulationModel)
+
+
+register_model(
     "gwtc3_fiducial_plpeak",
     latex=r"\text{GWTC-3 Fiducial PL+G}",
     # Ordering follows GWTC3PowerLawPeakPopulationModel.param_specs:
