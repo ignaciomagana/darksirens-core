@@ -1282,6 +1282,64 @@ def _resolve_fixed_population(
     return {labels[i]: resolved[i] for i in sorted(resolved)}
 
 
+def _apply_population_priors(population, model_obj, labels, lower, upper, kinds):
+    """Apply ``Population(priors={...})`` to the population bounds.
+
+    Returns the new ``(lower, upper)`` lists. Keys resolve as in
+    ``Population(fixed=...)``; only uniform-prior parameters accept one.
+    """
+    lower, upper = list(lower), list(upper)
+    requested = population.prior_bounds
+    if not requested:
+        return lower, upper
+    names = [str(getattr(spec, "name", "") or "") for spec in model_obj.param_specs]
+    by_key: dict[str, set[int]] = {}
+    for index, label in enumerate(labels):
+        by_key.setdefault(label, set()).add(index)
+    for index, name in enumerate(names):
+        if name:
+            by_key.setdefault(name, set()).add(index)
+    fixed_keys = set(population.fixed_values)
+    seen: set[int] = set()
+    unknown = []
+    for key, (lo, hi) in requested.items():
+        hits = by_key.get(key)
+        if not hits:
+            unknown.append(key)
+            continue
+        if len(hits) > 1:
+            raise ValueError(
+                f"population key {key!r} is ambiguous for "
+                f"{population.model_name!r}: it names "
+                f"{[labels[i] for i in sorted(hits)]}"
+            )
+        (index,) = hits
+        if index in seen:
+            raise ValueError(
+                f"population parameter {labels[index]!r} has two priors "
+                "(by its label and by its name)"
+            )
+        seen.add(index)
+        if fixed_keys & {labels[index], names[index]}:
+            raise ValueError(
+                f"population parameter {labels[index]!r} is both fixed and given "
+                "a prior; choose one"
+            )
+        if kinds[index][0] != "uniform":
+            raise ValueError(
+                f"population parameter {labels[index]!r} has a "
+                f"{kinds[index][0]!r} prior; priors= overrides uniform bounds only"
+            )
+        lower[index], upper[index] = float(lo), float(hi)
+    if unknown:
+        raise ValueError(
+            f"unknown population parameter(s) {unknown} in priors for "
+            f"{population.model_name!r}; use a label from {list(labels)} or a "
+            f"name from {[name for name in names if name]}"
+        )
+    return lower, upper
+
+
 def _constraint_holds(kind, values) -> bool:
     """Whether fixed values satisfy a joint constraint (the model's own mask)."""
     if kind in ("ordered_le", "conditional_upper"):
@@ -2219,6 +2277,22 @@ def model(
         shared_gamma=population.shared_gamma,
     )
     pop_labels = tuple(str(label) for label in pop_labels)
+    if population.prior_bounds:
+        if population.is_fixed:
+            raise ValueError(
+                "Population(priors=...) needs sampled population parameters; "
+                f"fixed={population.fixed!r} fixes the whole population"
+            )
+        pop_lower, pop_upper = _apply_population_priors(
+            population,
+            get_model(
+                population.model_name,
+                shared_beta=population.shared_beta,
+                shared_spin=population.shared_spin,
+                shared_gamma=population.shared_gamma,
+            ),
+            pop_labels, pop_lower, pop_upper, pop_kinds,
+        )
     catalog_population = ()
     population_constraints = ()
     if per_catalog_population is not None:

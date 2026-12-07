@@ -771,3 +771,20 @@ def test_fingerprint_changes_with_the_opt_out_flag(tmp_path):
     assert check_resume_fingerprint(str(tmp_path), _fingerprint(opted)) is not None
     with pytest.raises(ResumeFingerprintError, match=r"parameters\.fixed\.allow_out_of_prior"):
         check_resume_fingerprint(str(tmp_path), _fingerprint(plain))
+
+
+def test_population_priors_replace_uniform_bounds():
+    base = model(cosmology=COSMOLOGY, population=Population(MODEL, fixed=TAIL))
+    narrowed = model(
+        cosmology=COSMOLOGY,
+        population=Population(MODEL, fixed=TAIL, priors={"PL.alpha": (1.0, 3.0)}),
+    )
+    i = narrowed.parameters.labels.index(LABELS[1])
+    assert (narrowed.parameters.lower[i], narrowed.parameters.upper[i]) == (1.0, 3.0)
+    others = [j for j in range(len(base.parameters.labels)) if j != i]
+    assert [base.parameters.lower[j] for j in others] == [
+        narrowed.parameters.lower[j] for j in others
+    ]
+    assert parameter_plan_semantic(base.parameters) != parameter_plan_semantic(
+        narrowed.parameters
+    )
