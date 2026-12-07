@@ -12,7 +12,12 @@ import numpy as np
 jax.config.update("jax_enable_x64", True)
 
 zMax: float = float(os.environ.get("DARKSIRENS_ZMAX", 5.0))
-_ZGRID_NODES = max(1000, int(round(1000 * math.log(zMax + 1.0) / math.log(6.0))))
+# DARKSIRENS_NZ overrides the node count (unset or 0 keeps the default rule).
+_ZGRID_NODES = int(os.environ.get("DARKSIRENS_NZ", 0)) or max(
+    1000, int(round(1000 * math.log(zMax + 1.0) / math.log(6.0)))
+)
+if _ZGRID_NODES < 2:
+    raise ValueError(f"DARKSIRENS_NZ must be >= 2, got {_ZGRID_NODES}")
 # Module constants are built under ensure_compile_time_eval: if this module is
 # first imported inside a jit trace (a companion package importing core inside
 # its likelihood), plain jnp ops would be staged and the module would keep a
