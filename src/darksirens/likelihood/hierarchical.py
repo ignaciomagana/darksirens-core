@@ -85,6 +85,79 @@ def _angular_log_weight_fn(
     return _weight
 
 
+def _check_z_horizon(name, value):
+    """Check that a horizon redshift is positive or ``None``."""
+    if value is None:
+        return None
+    value = float(value)
+    if not value > 0.0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
+def _mask_beyond_z(weight_fn, z_max, dL_grid, dL_lo, dL_hi):
+    """Wrap ``weight_fn`` so samples beyond ``z_max`` get a log weight of -inf.
+
+    Each sample's redshift comes from its ``dL`` through ``dL_grid``, with
+    ``dL`` clipped to ``[dL_lo, dL_hi]``.
+    """
+
+    def fn(m1det, q, dL, chieff, pix, prior_wt, spin=None):
+        ldw = weight_fn(m1det, q, dL, chieff, pix, prior_wt, spin=spin)
+        z = z_of_dL_precomputed(jnp.clip(dL, dL_lo, dL_hi), dL_grid)
+        return jnp.where(z <= z_max, ldw, -jnp.inf)
+
+    return fn
+
+
+def _apply_z_horizons(
+    pe_weight, sel_weight, selection_z_horizon, pop_z_horizon, dL_grid, dL_lo, dL_hi
+):
+    """Apply the selection-only and population horizons to the two weights.
+
+    Parameters
+    ----------
+    pe_weight : callable
+        Log weight of the PE samples,
+        ``f(m1det, q, dL, chieff, pix, prior_wt, spin=None)``.
+    sel_weight : callable
+        Log weight of the injections, with the same signature.
+    selection_z_horizon : float or None
+        Redshift beyond which P_det(z) = 0. Applied to ``sel_weight`` only.
+        ``None`` applies no horizon.
+    pop_z_horizon : float or None
+        Redshift beyond which the population has no sources. Applied to
+        ``pe_weight`` and ``sel_weight``. ``None`` applies no horizon.
+    dL_grid : array
+        Luminosity distance on the redshift grid at this call's cosmology,
+        used to convert each sample's ``dL`` to a redshift.
+    dL_lo, dL_hi : float
+        First and last entries of ``dL_grid``. Each ``dL`` is clipped to this
+        range before the conversion.
+
+    Returns
+    -------
+    pe_weight : callable
+        PE log weight, equal to ``-inf`` beyond ``pop_z_horizon``.
+    sel_weight : callable
+        Injection log weight, equal to ``-inf`` beyond either horizon.
+
+    Raises
+    ------
+    ValueError
+        If a horizon is not above zero.
+    """
+    selection_z_horizon = _check_z_horizon("selection_z_horizon", selection_z_horizon)
+    pop_z_horizon = _check_z_horizon("pop_z_horizon", pop_z_horizon)
+    grid = (dL_grid, dL_lo, dL_hi)
+    if pop_z_horizon is not None:
+        pe_weight = _mask_beyond_z(pe_weight, pop_z_horizon, *grid)
+        sel_weight = _mask_beyond_z(sel_weight, pop_z_horizon, *grid)
+    if selection_z_horizon is not None:
+        sel_weight = _mask_beyond_z(sel_weight, selection_z_horizon, *grid)
+    return pe_weight, sel_weight
+
+
 def spectral_siren_log_likelihood(
     cosmology: CosmologyParameters,
     pop_params: jnp.ndarray,
@@ -107,6 +180,8 @@ def spectral_siren_log_likelihood(
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION,
     return_diagnostics: bool = False,
     compute_dtype: str | None = None,
+    selection_z_horizon: float | None = None,
+    pop_z_horizon: float | None = None,
 ):
     """Evaluate the catalog-free spectral-siren hierarchical likelihood.
 
@@ -194,8 +269,13 @@ def spectral_siren_log_likelihood(
             log_prior_z=volume_log_prior(cosmology, compute_dtype),
         )
 
+    _pe_weight, _sel_weight = _apply_z_horizons(
+        _log_weight, _log_weight, selection_z_horizon, pop_z_horizon,
+        dL_grid, dL_lo, dL_hi,
+    )
+
     def _selection_weight(m1det, q, dL, chieff, pix, prior_wt, _catalog, spin=None):
-        return _log_weight(m1det, q, dL, chieff, pix, prior_wt, spin=spin)
+        return _sel_weight(m1det, q, dL, chieff, pix, prior_wt, spin=spin)
 
     log_mu, n_eff, _ = compute_selection_term(
         gw_sel,
@@ -211,7 +291,7 @@ def spectral_siren_log_likelihood(
         gw_pe,
         n_events,
         nsamp,
-        _log_weight,
+        _pe_weight,
         pe_event_block=pe_event_block,
         sky_log_weight_fn=angular_weight,
     )
@@ -327,6 +407,8 @@ def _ordinary_hierarchical_likelihood(
     log_prior_pe_lowp=None,
     log_prior_sel_lowp=None,
     branch_populations=None,
+    selection_z_horizon: float | None = None,
+    pop_z_horizon: float | None = None,
 ):
     """Shared PE/selection reduction for explicit ordinary redshift models.
 
@@ -454,6 +536,11 @@ def _ordinary_hierarchical_likelihood(
                 branch_pop_params=branch_populations, **lowp
             )
 
+    pe_weight, sel_weight_core = _apply_z_horizons(
+        pe_weight, sel_weight_core, selection_z_horizon, pop_z_horizon,
+        dL_grid, dL_lo, dL_hi,
+    )
+
     def selection_weight(m1det, q, dL, chieff, pix, prior_wt, _catalog, spin=None):
         return sel_weight_core(m1det, q, dL, chieff, pix, prior_wt, spin=spin)
 
@@ -528,6 +615,8 @@ def dark_siren_log_likelihood(
     compute_dtype: str | None = None,
     row_fraction_pe=None,
     row_fraction_sel=None,
+    selection_z_horizon: float | None = None,
+    pop_z_horizon: float | None = None,
 ):
     """Ordinary incomplete-catalog conditional dark-siren likelihood.
 
@@ -630,6 +719,8 @@ def dark_siren_log_likelihood(
         return_diagnostics=return_diagnostics,
         angular_model=angular_model,
         angular_params=angular_params,
+        selection_z_horizon=selection_z_horizon,
+        pop_z_horizon=pop_z_horizon,
         **lowp,
     )
 
@@ -659,6 +750,8 @@ def complete_catalog_siren_log_likelihood(
     max_likelihood_variance: float = DEFAULT_MAX_LIKELIHOOD_VARIANCE,
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION,
     return_diagnostics: bool = False,
+    selection_z_horizon: float | None = None,
+    pop_z_horizon: float | None = None,
 ):
     """Complete-catalog conditional siren likelihood with explicit empty policy."""
 
@@ -697,6 +790,8 @@ def complete_catalog_siren_log_likelihood(
         return_diagnostics=return_diagnostics,
         angular_model=angular_model,
         angular_params=angular_params,
+        selection_z_horizon=selection_z_horizon,
+        pop_z_horizon=pop_z_horizon,
     )
 
 

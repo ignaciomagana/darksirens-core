@@ -293,6 +293,16 @@ def parameter_plan_semantic(plan) -> dict:
             in ANGULAR_MODELS_SHARING_COORDINATES
             else {}
         ),
+        # And the redshift horizons: absent when neither is set.
+        **(
+            {
+                "z_horizons": {
+                    str(name): float(value) for name, value in plan.z_horizons
+                }
+            }
+            if getattr(plan, "z_horizons", ())
+            else {}
+        ),
     })
 
 

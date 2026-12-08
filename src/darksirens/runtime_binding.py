@@ -788,6 +788,7 @@ class BoundAnalysis:
             # without a complete catalog carry one (checked in
             # __post_init__); the default call is left exactly as it was.
             ordinary_common["compute_dtype"] = self.compute_dtype
+        ordinary_common.update(dict(self.analysis.parameters.z_horizons))
         if return_diagnostics:
             bright_common["return_diagnostics"] = True
             ordinary_common["return_diagnostics"] = True
