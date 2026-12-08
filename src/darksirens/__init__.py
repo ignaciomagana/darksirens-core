@@ -118,7 +118,7 @@ def model(
 
 
 def decode_parameters(analysis, theta, *, z_depth=_BINDING_DEPTH):
-    """Decode one coordinate vector into the physical parameters the likelihood uses.
+    """Decode one parameter vector into the physical parameters the likelihood uses.
 
     ``analysis`` is a ``ds.model`` analysis or a ``BoundAnalysis``; ``theta``
     has one value per ``analysis.parameters.labels`` entry. Returns a

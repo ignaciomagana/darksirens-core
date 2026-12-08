@@ -1,6 +1,6 @@
 """Public analysis construction for ordinary core siren models.
 
-This module assembles declarations and parameter coordinates only. It does not
+This module assembles declarations and parameter information only. It does not
 load GW data, build runtime likelihood state, or run a sampler.
 """
 
@@ -279,58 +279,60 @@ class BrightRedshift:
 
 @dataclass(frozen=True)
 class ParameterPlan:
-    """Sampler coordinates plus optional ordinary-analysis fixed blocks.
+    """Information about the parameter space of a sampler.
 
-    The first five fields are the stable sampler-facing contract used by both
-    ordinary analyses and :class:`darksirens.InferenceTarget`. The remaining
-    fields describe ordinary core composition and default to neutral values so
-    specialized companions never have to fabricate ordinary dark-siren state.
+    The first five attributes are the sampler-facing contract shared with
+    :class:`darksirens.InferenceTarget`. The rest designate the parameters
+    that are free under the model.
 
-    ``n_population`` and ``n_catalog`` count sampled coordinates only.
-    ``population_labels`` always lists every population parameter.
-    ``fixed_population`` is the whole population vector when none of it is
-    sampled (a preset, or a ``fixed`` mapping naming every parameter).
-    ``fixed_population_values`` holds the ``(label, value)`` pairs of a
-    ``Population(fixed={...})`` mapping, in model order, and ``fixed_survey``
-    the ``(name, value)`` pairs of ``model(fixed_survey={...})``, in block
-    order. Fixed values never enter the sampled coordinates.
-    ``allow_out_of_prior`` records ``model(..., allow_out_of_prior=...)``,
-    whether fixed values were accepted outside their prior bounds.
-    ``n0_units`` records ``model(..., n0_units=...)`` for an incomplete-catalog
-    analysis (``"physical"`` otherwise).
-    ``kernel_pin`` records ``model(..., kernel_pin=...)`` (``"auto"`` or
-    ``"off"``) and ``kernel_pin_active`` whether it applies: a conditional
-    incomplete-catalog analysis under ``"auto"`` that samples none of
-    ``Om0``, ``w0``, ``wa``, ``delta``, ``sigma_kde``, or a field-weighted
-    analysis under ``"auto"`` with any catalog pinned (complete catalogs
-    included; :func:`catalog_kernel_pins_active`). The bound likelihood of
-    such a plan evaluates the catalog kernel quadrature once, at bind time.
-    ``catalog_model`` is the canonical JSON text of the catalog model's
-    non-default settings (for example ``completeness="selection"`` and its
-    selection model), ``""`` for every analysis that has none, so
-    :func:`~darksirens.inference.run_fingerprint.parameter_plan_semantic`
-    records it only when it is set; :attr:`catalog_model_settings` decodes it.
-    ``catalog_population`` records ``model(..., per_catalog_population=...)``:
-    ``(catalog number, base population labels)`` pairs, in catalog order and
-    the labels in model order, one per catalog ``k >= 2`` that carries its own
-    copy of those parameters (labels ``<label>_c{k}``); ``()`` (the default)
-    when every catalog shares the one population. ``n_catalog_population``
-    counts those coordinates, which sit after the catalogs' survey blocks and
-    before the mixture weights. ``angular_model`` records ``model(...,
-    angular=...)``: two angular models can declare the same coordinates
-    (``"sphere_gp_z"`` and ``"overdensity_gp"`` do), and
-    :func:`~darksirens.inference.run_fingerprint.parameter_plan_semantic`
-    records the name of those. ``fixed_constraint_log_fraction`` is the log
-    prior fraction a partially fixed joint prior pair keeps (``0.0`` when
-    none is): the pair's sampled member is sampled over its own bounds and
-    the likelihood is zero outside the interval the fixed member leaves it,
-    so the raw ``logZ`` carries this data-independent offset, which
-    ``ds.infer`` adds to ``log_prior_volume_fraction``. It is ``0.0`` too
-    when that offset is not computed (a pair member with a per-catalog copy:
-    the likelihood is zero wherever any catalog's population vector leaves
-    the support, and the fraction that keeps depends on which members are
-    copied; the warning says so). It derives from the fixed values, so the
-    fingerprint block does not record it.
+    Attributes
+    ----------
+    labels : tuple of str
+        Label of each sampled parameter in sampler order.
+    lower, upper : tuple of float
+        Prior bounds of each sampled parameter.
+    prior_kinds : tuple of tuple
+        The kind of prior for each sampled parameter (e.g., ``"uniform"``,
+        ``"normal"``, etc.) followed by that kind's parameters.
+    joint_constraints : tuple of (str, tuple of int)
+        Joint prior constraints, each a kind (e.g., ``"ordered_le"``, ``"simplex"``,
+        ``"conditional_upper"``) and the parameter indices it ties together.
+    n_cosmology, n_population, n_catalog, n_angular : int
+        Number of sampled parameters in each block. Fixed values are not counted.
+    fixed_cosmology : tuple of (str, float)
+        Fixed cosmological parameters and their values.
+    population_labels : tuple of str
+        Label of every population parameter, sampled or fixed.
+    fixed_population : tuple of float or None
+        The whole population vector when none of it is sampled; else ``None``.
+    angular_labels : tuple of str
+        Label of each angular-model parameter.
+    fixed_population_values : tuple of (str, float)
+        Entries of ``Population(fixed={...})``.
+    fixed_survey : tuple of (str, float)
+        Entries of ``model(fixed_survey={...})``.
+    allow_out_of_prior : bool
+        Whether fixed values were accepted outside their prior bounds.
+    kernel_pin : {"auto", "off"}
+        The ``model(kernel_pin=...)`` setting.
+    kernel_pin_active : bool
+        Whether the kernel pin applies to this analysis.
+    n0_units : {"physical", "h_scaled"}
+        Unit of ``log10n0``; ``"physical"`` when the analysis has no log10n0 parameter.
+    catalog_model : str
+        Canonical JSON text of the catalog model's non-default settings; ``""``
+        when there are none.
+    catalog_population : tuple of (int, tuple of str)
+        Entries of ``model(per_catalog_population={...})``.
+    n_catalog_population : int
+        Number of those per-catalog parameters, which sit after the survey
+        blocks and before the mixture weights.
+    angular_model : str
+        The ``model(angular=...)`` setting.
+    fixed_constraint_log_fraction : float
+        Log prior fraction kept when one member of a joint prior pair is fixed,
+        which ``ds.infer`` adds to ``log_prior_volume_fraction``. ``0.0`` when
+        no pair is partially fixed or the fraction is not computed.
     """
 
     labels: tuple[str, ...]
@@ -1016,7 +1018,7 @@ def _resolve_mixture(
 
 
 def _survey_block(redshift, catalog_priors):
-    """The catalog block in coordinate order: ``(label, lower, upper, kind, opt_in)``.
+    """The catalog block in parameter order: ``(label, lower, upper, kind, opt_in)``.
 
     ``opt_in`` entries (selection nuisances) are sampled only when
     ``survey_priors`` names them; the others unless ``fixed_survey`` does. A
@@ -1625,7 +1627,7 @@ def _append_catalog_population(
     catalog_population, pop_labels, pop_lower, pop_upper, pop_kinds,
     labels, lower, upper, prior_kinds,
 ) -> int:
-    """Append the per-catalog population coordinates; return their number."""
+    """Append the per-catalog population parameters; return their number."""
     index = {label: i for i, label in enumerate(pop_labels)}
     count = 0
     for k, owned in catalog_population:
@@ -1804,317 +1806,87 @@ def model(
 ) -> Analysis:
     """Construct an ordinary spectral, catalog, or bright-siren analysis.
 
-    Composition, rather than a legacy ``universe_model`` string, selects the
-    ordinary redshift path. ``angular`` names an independent mean-one source
-    population factor; the default ``"isotropic"`` contributes no coordinates
-    and leaves the accepted ordinary likelihood exactly unchanged.
+    Parameters
+    ----------
+    cosmology : Cosmology, optional
+        Fixed and sampled cosmological parameters. Defaults to ``Cosmology()``,
+        which samples only ``H0``.
+    population : Population
+        Source population model, with its fixed values and prior overrides.
+    catalog : catalog store or list of catalog stores, optional
+        Galaxy catalog of a dark-siren analysis. A list of ``K >= 1`` stores
+        requires ``catalog_sky_weighting="field"``.
+    completeness : {"incomplete", "complete", "selection"} or list, optional
+        Catalog completeness model: the count ratio (the default with a
+        catalog), a catalog holding every host, or the magnitude-selection
+        curve of ``selection``. One value, or one per catalog under the field
+        weighting.
+    empty_policy : {"zero", "volume"}, optional
+        Treatment of galaxy-free rows. Only with ``completeness="complete"``.
+    angular : str, default "isotropic"
+        Model of how the merger rate varies over the sky. Options are
+        ``"isotropic"``, ``"dipole"``, ``"multipole"``, ``"multipole_l3"``,
+        ``"sphere_gp"``, ``"sphere_gp_z"`` or ``"overdensity_gp"``.
+    counterparts : sequence of Counterpart, optional
+        Resolved counterparts of a bright-siren analysis, which uses no catalog.
+    counterpart_nside : int, optional
+        HEALPix resolution at which each counterpart's ``pixel`` index is
+        defined. Required with ``counterparts``.
+    fixed_survey : mapping of str to float, optional
+        Survey parameters (``log10n0``, ``delta``, ``sigma_kde``, mixture
+        weights) to fix at the given values; the rest are sampled.
+    allow_out_of_prior : bool, default False
+        Accept fixed values outside their prior bounds, with a warning, instead
+        of raising ``ValueError``.
+    kernel_pin : {"auto", "off"}, default "auto"
+        Evaluate each galaxy's normalization over redshift once, so long
+        as ``Om0``, ``w0``, ``wa``, ``delta`` and ``sigma_kde`` are fixed.
+        ``"off"`` keeps the per-call evaluations; the two agree to rounding.
+    n0_units : {"physical", "h_scaled"}, optional
+        Unit of ``log10n0``: Mpc^-3 at the sampled H0 (the default) or
+        h^3 Mpc^-3. Only used for an incomplete catalog.
+    selection : selection model, payload mapping, or list, optional
+        Magnitude-selection model (Gaussian, Schechter, or tabulated) of
+        ``completeness="selection"``. One per catalog under the field weighting.
+    row_fraction : array or list of arrays, optional
+        Coverage fraction in [0, 1] of each catalog row, multiplying the
+        completeness. Only with ``"selection"`` or the pooled count ratio.
+    survey_priors : mapping of str to tuple, optional
+        Priors of the named survey parameters: ``(lower, upper)``,
+        ``("uniform", lower, upper)`` or ``("normal", loc, scale[, lower,
+        upper])``.
+    catalog_sky_weighting : {"conditional", "field"}, default "conditional"
+        How the catalog weights sky pixels (catalog rows). ``"conditional"``
+        normalizes each pixel's galaxies separately, so every pixel is equally
+        likely to host an event. ``"field"`` normalizes the whole catalog once,
+        so a pixel's host probability scales with its galaxy count. ``"field"``
+        also allows a mixture of catalogs with weights ``fcat_2 .. fcat_K``.
+    field_normalizer : {"auto", "moments", "direct"} or list, optional
+        Method for each catalog's full-sky normalization under the field
+        weighting.
+    per_catalog_population : mapping of int to list of str, optional
+        Population parameters that catalog ``k >= 2`` of a mixture samples as
+        its own copy, labeled ``"<label>_c{k}"``.
+    host_mass : {"count", "weight"}, default "count"
+        For a sky pixel row, either the number of galaxies or the sum of its
+        galaxy weights (complete catalogs under the field weighting only).
+    count_ratio : {"pooled", "pooled_kernel", "row"}, optional
+        Estimator of the count-ratio completeness, the ratio of observed to
+        expected galaxy counts as a function of redshift, clipped at 1.
+        ``"pooled"`` estimates one curve from all sky pixels together, counting
+        each galaxy at its point redshift. ``"pooled_kernel"`` does the same but
+        spreads each galaxy over its redshift uncertainty. ``"row"`` estimates
+        a separate curve for each sky pixel.
+    count_ratio_window : float, optional
+        Gaussian width in redshift of the pooled count ratio. Defaults to 0.02.
+    mixture_density : {"pixel", "steradian"}, optional
+        Unit of each mixture branch. ``"steradian"`` keeps the weights equal to
+        host fractions when the catalogs' nsides differ.
 
-    Bright sirens consume already-resolved :class:`darksirens.Counterpart`
-    objects and the HEALPix ``counterpart_nside`` defining their global pixel
-    frame. They do not use a galaxy catalog or catalog-completeness nuisance
-    block.
-
-    ``empty_policy`` is legal only with ``completeness='complete'`` and selects
-    the galaxy-free-row branch of that likelihood: ``'zero'`` (the default) or
-    the ``'volume'`` robustness approximation. The plan records ``'volume'``
-    (``ParameterPlan.catalog_model``) and a run fingerprint changes with it.
-
-    ``ParameterPlan.angular_model`` records ``angular``. The two angular
-    models whose coordinates are the same (``'sphere_gp_z'`` and
-    ``'overdensity_gp'``) enter a run fingerprint by name; every other
-    model is told apart by its coordinates.
-
-    ``n0_units`` is legal only for an incomplete-catalog analysis and sets the
-    unit of ``log10n0``. ``'physical'`` (the default, the frozen legacy
-    convention) is Mpc^-3 at the sampled H0: the expected galaxy count then
-    scales as ``n0 * H0^-3`` against fixed catalog counts, which ties a fixed
-    ``log10n0`` to the H0 it was calibrated at. ``'h_scaled'`` is h^3 Mpc^-3:
-    the bound likelihood uses ``n0 = 10**log10n0 * (H0 / 100)**3``, so the
-    expected count does not depend on H0 at fixed background shape. The plan
-    records it (``ParameterPlan.n0_units``) and a run fingerprint changes with
-    it. Fixing ``log10n0`` (``fixed_survey``) without ``n0_units`` emits a
-    ``UserWarning`` and keeps the default: a fitted density is usually
-    h-scaled, and the two readings differ by ``(H0 / 100)**3``.
-
-    ``fixed_survey={name: value}`` fixes the named survey parameters of a
-    catalog analysis (``log10n0``, ``delta``, ``sigma_kde``; the complete
-    catalog has no ``log10n0``) at the given values and samples the rest.
-    ``Population(fixed={...})`` does the same for population parameters.
-    Fixed values are constants of the bound likelihood, not sampled
-    coordinates.
-
-    A fixed value outside its parameter's prior bounds (inclusive) raises
-    ``ValueError`` naming the parameter, the value and the bounds.
-    ``allow_out_of_prior=True`` accepts such values, in either block, with a
-    ``UserWarning`` per value (an ablation such as ``log10n0 = log10(5e-5)``,
-    below the ``[-4, -1]`` prior). The plan records the setting
-    (``ParameterPlan.allow_out_of_prior``), so a run fingerprint built with
-    ``parameter_plan_semantic`` changes with it. The opt-out lifts only that
-    bounds check. Fixed values that violate one of the model's joint prior
-    constraints, or leave the sampled member of a joint prior pair no
-    support, still raise: the likelihood would be zero everywhere, which is
-    not a question of prior bounds. Nor does it check that the model is
-    defined at the value.
-
-    Fixing one member of a joint prior pair (for example ``lambda_0`` of the
-    GWTC-5 simplex) warns: the sampled member keeps its own uniform prior
-    with likelihood-side rejection outside the interval the fixed value
-    leaves it, so the raw ``logZ`` carries the log prior fraction that
-    interval keeps (``ParameterPlan.fixed_constraint_log_fraction``, added
-    to ``ds.infer``'s ``log_prior_volume_fraction``; not added when a member
-    of the pair has a per-catalog copy, which makes the rejection act per
-    catalog). For ``ordered_le``, ``simplex`` and a fixed upper member of
-    ``conditional_upper`` that uniform prior is the declared joint prior
-    conditioned on the fixed value. For a fixed lower member of
-    ``conditional_upper`` (``m2_low`` of the GWTC-5 pair) it is not: the
-    declared conditional of the upper member falls as
-    ``1 / (m1_low - lower bound)``, so the posterior differs as well, and the
-    warning says so.
-
-    ``kernel_pin="auto"`` (the default) lets an incomplete-catalog analysis
-    that fixes ``Om0``, ``w0``, ``wa``, ``delta`` and ``sigma_kde`` (``H0``
-    may be sampled) evaluate the per-galaxy catalog kernel quadrature once,
-    at bind time, at ``H0_ref = 67.74``; each call then adds the exact scalar
-    ``3 ln(H0 / H0_ref)``, as the frozen legacy H0 kernel pin does. The
-    result agrees with the per-call quadrature to rounding, not bit for bit
-    (on the benchmark fixtures, within 1e-15 relative on the total and on
-    each event's log evidence, and 1.2e-13 on the Monte Carlo variance
-    diagnostics). ``kernel_pin="off"`` keeps the per-call
-    quadrature. The plan records the setting and whether the
-    pin applies (``ParameterPlan.kernel_pin``,
-    ``ParameterPlan.kernel_pin_active``). It has no effect on spectral,
-    bright-siren or conditional complete-catalog analyses. Under
-    ``catalog_sky_weighting="field"`` it applies to every catalog, complete
-    ones included (see below), whose value then differs from
-    ``kernel_pin="off"`` by rounding.
-
-    ``completeness="selection"`` (opt-in) completes an incomplete catalog with
-    an explicit magnitude-selection model instead of the count ratio:
-    ``selection`` is a :class:`~darksirens.selection.catalog.GaussianMagnitudeSelection`,
-    a :class:`~darksirens.selection.catalog.SchechterMagnitudeSelection`, or
-    its runtime payload mapping (``darksirens-catalog-selection-1.0``, as
-    ``darksirens-surveys`` writes it). Every row's completeness is the radial
-    curve ``C_sel(z)`` (:func:`~darksirens.selection.catalog.selection_completion_curves`),
-    and with ``row_fraction`` (one coverage fraction in [0, 1] per row of the
-    catalog store) it is ``f_p C_sel(z)``
-    (:func:`~darksirens.selection.footprint.selection_completion_curves_with_row_fraction`).
-    The survey block is the incomplete catalog's (``log10n0``, ``delta``,
-    ``sigma_kde``, with ``n0_units`` and ``fixed_survey`` as there). The
-    selection nuisances (``M0hat``, ``sigma_M`` for the Gaussian family;
-    ``Mstar_hat``, ``alpha`` for the Schechter family) are fixed at the
-    selection model's values unless ``survey_priors`` names them, which
-    samples them; ``m_lim``, ``M_faint_offset`` and the K-correction are never
-    sampled. The plan records the selection model and the row fraction's
-    digest (``ParameterPlan.catalog_model``) and a run fingerprint changes with
-    them. ``selection`` is refused with any other completeness, and
-    ``row_fraction`` with any other except the pooled count ratio
-    (``count_ratio="pooled"``, the default of ``completeness="incomplete"``,
-    whose rows it covers the same way; see ``count_ratio`` below).
-
-    ``selection`` may instead be a
-    :class:`~darksirens.selection.catalog.TabulatedSelection` (payload family
-    ``"tabulated"``): the completeness given directly as a table, nodes ``z``
-    (strictly increasing, any spacing) and values ``completeness`` in [0, 1],
-    linear between nodes. It enters where ``C_sel(z)`` does, is a function of
-    redshift alone (no cosmological parameter enters it) and has no nuisance
-    to sample. The table must start at or below redshift 0 and reach the
-    catalog's ``z_depth`` (the top of the redshift grid for a catalog without
-    one); it is never extrapolated, and one that falls short is refused here.
-    The plan records the table's sha256 in place of the arrays.
-
-    ``survey_priors={label: prior}`` (opt-in) sets the prior of the named
-    survey parameters of a catalog analysis: ``(lower, upper)`` or
-    ``("uniform", lower, upper)``, or a normal ``("normal", loc, scale)``
-    truncated to the parameter's default bounds, or ``("normal", loc, scale,
-    lower, upper)``. Without it every survey parameter keeps its default
-    uniform prior (``log10n0`` [-4, -1], ``delta`` [-3, 3], ``sigma_kde``
-    [0, 0.05]; the selection nuisances ``M0hat`` [-23, -18], ``sigma_M``
-    [0.05, 3], ``Mstar_hat`` [-23, -18], ``alpha`` [-1.9, 0]). A parameter
-    cannot be both fixed and given a prior.
-
-    ``catalog_sky_weighting="field"`` (opt-in; the default ``"conditional"``
-    normalizes every sky row by itself) keeps each row's host mass and
-    normalizes each catalog by its survey-global host count
-    (:mod:`darksirens.catalog.mixture`). ``catalog`` may then be a list of
-    ``K >= 1`` catalog stores, each in its own HEALPix pixelization: the
-    host density of a GW sample is the mixture ``sum_k w_k n_k(z | p_k) /
-    Z_k`` over the catalogs, the field numerator ``n_k`` of
-    :mod:`darksirens.catalog.field` at the sample's row ``p_k`` of catalog k
-    divided by catalog k's full-sky total ``Z_k``, for PE and selection
-    samples alike. ``completeness`` is one value for every catalog or a list
-    with one entry per catalog (for example ``["incomplete", "selection"]``):
-    ``"incomplete"`` (``None``; the count ratio, its estimator set by
-    ``count_ratio``), ``"selection"`` (the
-    magnitude-selection curve) or ``"complete"`` (the catalog holds every
-    host: ``n_k = N_obs,p p_cat(z | p)``, no missing hosts and no survey
-    depth, and ``Z_k = sum_p N_obs,p``, the frozen reference's field
-    convention of the complete catalog). ``selection`` and ``row_fraction``
-    are lists with one entry per catalog, ``None`` for a catalog that does not
-    run ``"selection"`` (a ``row_fraction`` entry may be ``None`` for one that
-    does). Each catalog has its own survey block, labelled ``log10n0``,
-    ``delta``, ``sigma_kde`` (and selection nuisances named in
-    ``survey_priors``; a complete catalog has no ``log10n0``) for the first
-    and with the suffix ``_c{k}`` for catalog ``k >= 2`` (``log10n0_c2``,
-    ...); ``fixed_survey`` and ``survey_priors`` take these labels. The weights are the stick-breaking
-    coordinates ``fcat_2 .. fcat_K`` with ``fcat_m ~ Beta(1, K - m + 1)``
-    (uniform on the simplex; ``w_1 = prod (1 - fcat_m)``, at ``K = 2`` ``w =
-    (1 - fcat_2, fcat_2)``), placed after the survey blocks; ``fixed_survey``
-    may fix them. With one catalog ``Z_1`` cancels and is not evaluated, and
-    the likelihood equals the field host-density seam's. ``field_normalizer``
-    picks how ``Z_k`` is computed, one value or one per catalog: ``"auto"``
-    (default) is chosen per catalog, ``"moments"`` for the selection
-    completeness, exact and cheap, and ``"direct"`` (the full-sky row sums)
-    for the count ratio, the only form implemented there (the per-row
-    estimator's clip at 1 does not factor; the pooled one factors as the
-    selection curve does, but its moments form is not implemented), and for
-    a complete catalog (its galaxy count). The kernel pin applies per catalog (to its
-    compact rows and, with a survey depth, its full sky) when ``Om0``,
-    ``w0``, ``wa`` and its own ``delta``, ``sigma_kde`` are fixed, whatever
-    the catalog's completeness: a complete catalog is pinned too. The plan
-    records the weighting, completeness, number of catalogs, normaliser,
-    per-catalog pin activity and selection payloads in
-    ``ParameterPlan.catalog_model``; the completeness and the normaliser are
-    recorded as one value when every catalog shares it (so a single value, or
-    a list of equal entries, gives the plan and fingerprint of one value) and
-    as a list otherwise. Each branch ``n_k(z | p_k) / Z_k`` is the host
-    probability of the sample's row of catalog k, a mass per pixel, which is
-    the frozen reference's convention (``mixture_density="pixel"``, the
-    default). The PE and selection samples need a density per steradian, so
-    branch k carries a factor of its pixel area: when every catalog has the
-    same nside that factor is common and cancels, and the weights are the
-    catalogs' host fractions; when the nsides differ the weights act as
-    ``w_k A_k / sum_j w_j A_j`` (``A_k`` the pixel area), they are not host
-    fractions, and the uniform-simplex prior is not uniform in the host
-    fractions. ``ds.model`` then warns unless ``mixture_density`` is given.
-    ``mixture_density="steradian"`` (opt-in) divides each branch by its
-    catalog's pixel area relative to the smallest, ``n_k A_min / (Z_k A_k)``
-    (a host density per steradian on the finest catalog's pixel scale), so
-    the weights are host fractions whatever each catalog's nside; with equal
-    nsides it gives the default's values under the hard and the soft Neff
-    guard alike (the common scale keeps ``log mu``, which the soft wall
-    reads, where the default has it). It is refused with one catalog (its
-    factor ``A_min / A_1`` is 1). The plan records it
-    (``ParameterPlan.catalog_model``) and a run fingerprint changes with it;
-    ``"pixel"`` is not recorded. ``compute_dtype="float32"`` is not available with a
-    complete catalog, as for a conditional complete-catalog analysis, and a
-    missing-host extension
-    (:func:`~darksirens.likelihood.mixture.make_catalog_mixture_target`) is not
-    called for one, which has no missing hosts.
-
-    ``host_mass="weight"`` (opt-in; the default ``"count"`` changes nothing)
-    makes the host mass of a sky row the sum of its galaxy weights instead of
-    its galaxy count, for complete catalogs under the field weighting. With
-    ``"count"`` a row carries ``N_obs,p = ngals[p]`` and the weights only
-    share that mass among the row's galaxies, ``n(z | p) = (ngals[p] / W_p)
-    sum_i w_i K_i(z)`` with ``W_p = sum_i w_i`` over the row's real galaxies.
-    With ``"weight"`` the row carries ``W_p``: ``n_k(z | p) = W_p p_cat(z | p)
-    = sum_i w_i K_i(z)`` and ``Z_k = sum_p W_p`` over every row of the
-    catalog's sky, so a galaxy's share of the hosts is its weight whatever
-    row it is in. Inside a row nothing changes. The weights must still be
-    finite and strictly positive, and multiplying every weight of a catalog
-    by one constant changes nothing. The row sums are taken once when the
-    analysis is bound, from the stored weights. It is one value for every
-    catalog and is refused where it is not implemented: with
-    ``completeness="incomplete"`` or ``"selection"`` for any catalog (the
-    out-of-catalog hosts would need a mean weight and a weighted
-    completeness; only the in-catalog hosts would be weighted) and with the
-    conditional weighting (which divides each row's host mass out). The plan
-    records it (``ParameterPlan.catalog_model``) and a run fingerprint
-    changes with it. The frozen reference has no such mode.
-
-    ``count_ratio`` is the estimator of the count-ratio completeness
-    (``completeness="incomplete"``, or ``completeness=None`` with a catalog).
-    ``"pooled"`` (the default since 2026-10-10) smooths the ratio itself, each
-    galaxy weighted by one over the expected density at its own redshift,
-    over all the rows of the catalog at once, clips the pooled curve, and
-    gives row ``p`` the completeness ``f_p C(z)``, with ``f_p`` the row's
-    ``row_fraction`` (1 for every row without one), as
-    ``completeness="selection"`` does with a fitted curve
-    (:func:`~darksirens.catalog.completeness.build_pooled_count_ratio_cache`).
-    ``count_ratio_window`` is its Gaussian width in redshift (default 0.02;
-    refused with ``"row"``; a window alone asks for ``"pooled"``): any real
-    number, at least the galaxy histogram's bin width
-    (:data:`~darksirens.catalog.completeness.POOLED_BIN_WIDTH`, 1e-4), below
-    which the kernel at the redshift nodes depends on where they fall
-    between the bin centres and is refused. The catalog
-    is one completeness cell, so the estimator does not model a depth that
-    varies over the sky. One catalog per depth under
-    ``catalog_sky_weighting="field"`` is not that model either: in every row
-    of one region the other catalogs hold no galaxy and count as wholly
-    missing hosts, so each region's galaxy contrast is diluted by its mixture
-    weight, which pulls the result toward the catalog-free one. Binding
-    refuses a window that holds fewer than 100 effective galaxies at the
-    catalog's median redshift and warns below 1000. ``"pooled"`` counts each
-    galaxy at its point redshift with the weight ``1/dN_exp``, which grows
-    as ``z^-2``: galaxies scattered toward ``z = 0`` by their redshift errors
-    (photometric redshifts, or a redshift below its peculiar-velocity error)
-    push the ratio above 1 there, and the clip then makes the catalog
-    complete and removes its missing hosts, whatever its completeness;
-    binding warns where this moves the ratio by more than a factor 1.5.
-    ``"pooled_kernel"`` (opt-in) counts each galaxy through its redshift
-    kernel instead (width its ``dzgals``; ``sigma_kde`` is not included): the
-    pooled ratio of the catalog's own host density, so the observed and the
-    missing hosts add up to the expected density for a catalog that carries
-    no host information, with or without redshift errors
-    (``redshift_errors=True`` of the same builder). ``"row"`` is the legacy
-    estimator (the frozen reference's, and the default before 2026-10-10;
-    kept for reproducibility and legacy parity):
-    it divides each row's smoothed observed density by the smoothed expected
-    density, with a fixed Gaussian width of 0.05 in redshift, and clips the
-    row's ratio at 1. Both densities rise steeply with redshift, so that
-    ratio is the completeness near ``z + 2 w^2 / z``: too low where the
-    completeness falls, which adds missing hosts there (H0 higher by about
-    0.7 to 0.8 km/s/Mpc on the two mocks it was measured on; see the README).
-    The default ``None`` resolves to ``"pooled"`` wherever a catalog runs the
-    count ratio and to an inert ``"row"`` everywhere else; an explicit
-    ``"pooled"`` or ``"pooled_kernel"`` is refused where no catalog runs it.
-    It is one value for every catalog that runs ``"incomplete"``. The plan
-    records ``"pooled"`` or ``"pooled_kernel"`` and its window
-    (``ParameterPlan.catalog_model``) and a run fingerprint
-    changes with them; ``"row"`` is not recorded, so an explicit
-    ``count_ratio="row"`` reproduces the plan and fingerprint of a run made
-    before the default changed. Every count ratio counts raw galaxies: the
-    galaxy weights do not enter the completeness, but they set each row's
-    redshift shape in the observed term, so weights that vary with redshift
-    inside a row bias ``H0``, and no weight-fraction completeness can be
-    supplied here (unlike ``completeness="selection"``).
-
-    ``per_catalog_population={k: [parameter, ...]}`` (opt-in, a mixture of
-    ``K >= 2`` catalogs only) gives catalog ``k`` (``2 <= k <= K``, the
-    labels' ``_c{k}`` suffix) its own copy of the named population
-    parameters, each named by its label or its ASCII name as in
-    ``Population(fixed=...)``; for example ``{2: ["G.mu", "mu_chi"]}``. Each
-    catalog's population then multiplies its own branch of the host-density
-    mixture, for the PE samples and the injections alike:
-
-        log w = logsumexp_k [ log w_k + log p_pop(theta | L_k)
-                              + log n_k(z | p_k) - log Z_k ] - log J - log pi.
-
-    Catalog 1's population ``L_1`` is the analysis's population (its labels,
-    sampled or fixed as ``population`` says). Catalog ``k``'s ``L_k`` is
-    ``L_1`` with each named entry replaced by its own coordinate
-    ``"<label>_c{k}"``: an absolute value, not an offset, with the base
-    parameter's prior bounds and prior kind. Every entry not named is read
-    from ``L_1`` and so shared: a sampled base width is common to every
-    catalog. The copies sit after the survey blocks and before the mixture
-    weights (the frozen reference's order), catalog by catalog, each in model
-    order. A joint prior constraint of the model whose members are all
-    copied applies to the copies too. The selection term uses the same
-    per-catalog kernel, so the selection integral is ``mu = sum_k w_k
-    alpha_k(L_k)``, ``alpha_k`` the integral of ``p_det`` against ``p_pop(.
-    | L_k) n_k / Z_k``, estimated from the same injections. Neither is a
-    fraction: the population's redshift factor (``(1 + z)^(gamma - 1)``, or
-    the Madau-Dickinson ``psi(z) / (1 + z)``) is not normalised over
-    redshift, so ``alpha_k`` can exceed 1. The weight ``fcat_k`` is catalog
-    k's share of the host density (each host counted alike), not its share of
-    the mergers: that also carries each branch's redshift factor integrated
-    over its host density, so with a copied rate parameter (``gamma``, or a
-    Madau-Dickinson parameter) the merger share of catalog k at fixed
-    ``fcat_k`` moves with it. The
-    plan records the blocks (``ParameterPlan.catalog_population``) and a run
-    fingerprint changes with them; ``ds.decode_parameters`` returns the K
-    vectors as ``catalog.populations``. Without it (the default) one
-    population multiplies the whole mixture and nothing changes.
+    Returns
+    -------
+    Analysis
+        The typed analysis, with its parameter plan. No inference is run.
     """
     if cosmology is None:
         cosmology = Cosmology()
@@ -2322,7 +2094,7 @@ def model(
     upper: list[float] = []
     prior_kinds: list[tuple[Any, ...]] = []
 
-    # Frozen global coordinate order: cosmology -> population -> survey/catalog
+    # Frozen global parameter order: cosmology -> population -> survey/catalog
     # -> angular. Isotropy has an empty angular block. Bright sirens have no
     # survey/catalog block.
     for name, lo, hi in cosmology.free_parameters:
@@ -2391,7 +2163,7 @@ def model(
 
     # The catalog block: per catalog, its survey parameters and (only when
     # survey_priors names them) its selection nuisances; then a mixture's
-    # weights. Fixed entries leave the coordinates.
+    # weights. Fixed entries leave the sampled parameters.
     n_catalog = 0
     n_catalog_population = 0
     copies_placed = not catalog_population

@@ -1,8 +1,8 @@
 """Bind public analysis declarations to fixed-theta core likelihood runtime state.
 
 This module is deliberately execution-adjacent but sampler-free. It consumes
-already validated standardized stores and returns one callable over the public
-parameter-plan coordinates.
+already validated standardized stores and returns one callable over the
+parameters of the public parameter plan.
 """
 
 from __future__ import annotations
@@ -231,10 +231,10 @@ def _make_runtime_event(store, pixels, required: tuple[str, ...], *, sky: bool =
 
 
 class DecodedParameters(NamedTuple):
-    """The physical parameters one coordinate vector stands for.
+    """The physical parameters one parameter vector stands for.
 
     Returned by :func:`decode_parameters` (``ds.decode_parameters``). These are
-    the values the bound likelihood evaluates at that coordinate: the bound
+    the values the bound likelihood evaluates at that parameter vector: the bound
     likelihood decodes through the same function, operation for operation.
 
     ``cosmology``
@@ -266,10 +266,10 @@ class DecodedParameters(NamedTuple):
         ``fcat_2 .. fcat_K`` and ``populations``: ``None``, or with
         ``model(..., per_catalog_population=...)`` one full population vector
         per catalog, catalog 1's being ``population`` and catalog ``k``'s
-        reading its ``"<label>_c{k}"`` coordinates and, elementwise, catalog
+        reading its ``"<label>_c{k}"`` parameters and, elementwise, catalog
         1's values for every other entry.
     ``angular``
-        The angular-model coordinates (``ParameterPlan.angular_labels``), a
+        The angular-model parameters (``ParameterPlan.angular_labels``), a
         slice of ``theta``; empty for the isotropic model.
 
     The record is an immutable named tuple, so it is a JAX pytree and unpacks
@@ -320,9 +320,9 @@ def _decode_theta(analysis: Analysis, theta, *, z_depth: float | None) -> Decode
     )
 
     # Fixed values are Python floats of the plan: inside the bound jit they
-    # are trace-time constants, never sampled coordinates. Each enters as a
+    # are trace-time constants, never sampled parameters. Each enters as a
     # 0-d array of theta's dtype (float64, above), the type a sampled
-    # coordinate has, so the decoded values and every later operation match
+    # parameter has, so the decoded values and every later operation match
     # the all-sampled decode.
     start = plan.n_cosmology
     if plan.fixed_population is not None:
@@ -431,7 +431,7 @@ def _decode_catalog_populations(analysis, population, free) -> tuple:
     """One population vector per catalog of ``per_catalog_population``.
 
     Catalog 1's is ``population`` itself. Catalog ``k``'s takes each label it
-    owns from its coordinate ``"<label>_c{k}"`` and every other entry from
+    owns from its parameter ``"<label>_c{k}"`` and every other entry from
     ``population``, elementwise.
     """
     from darksirens.analysis import per_catalog_population_label
@@ -463,12 +463,12 @@ def _decode_selection_model(selection, sampled, suffix=""):
 
 
 def decode_parameters(analysis, theta, *, z_depth=BINDING_DEPTH) -> DecodedParameters:
-    """Decode one coordinate vector into the physical parameters the likelihood uses.
+    """Decode one parameter vector into the physical parameters the likelihood uses.
 
     ``analysis`` is the :class:`~darksirens.analysis.Analysis` returned by
     ``ds.model`` or a :class:`BoundAnalysis` from :func:`bind_analysis`.
     ``theta`` holds one value per ``analysis.parameters.labels`` entry, in that
-    order (the sampled coordinates; fixed parameters are not in it). The
+    order (the sampled parameters; fixed ones are not in it). The
     result is a :class:`DecodedParameters` record ``(cosmology, population,
     catalog, angular)``, the values the bound likelihood evaluates at
     ``theta``: this is the decoder the bound likelihood itself calls, so the
@@ -495,7 +495,7 @@ def decode_parameters(analysis, theta, *, z_depth=BINDING_DEPTH) -> DecodedParam
     value. A ``theta`` that is not one-dimensional with one entry per label
     raises ``ValueError``. A ``theta`` of integers or of another float dtype
     (float32) is converted to float64 before it is decoded, here and in the
-    bound likelihood, so it decodes (and evaluates) as the float64 coordinate
+    bound likelihood, so it decodes (and evaluates) as the float64 vector
     of the same values; a complex or boolean ``theta`` raises ``TypeError``.
     """
     if isinstance(analysis, BoundAnalysis):
@@ -925,7 +925,7 @@ def _require_column_dtype(bound: BoundAnalysis) -> None:
 def _jit_log_likelihood(bound: BoundAnalysis):
     """Return ``bound._evaluate`` as one ``jax.jit`` over its data operands.
 
-    The coordinate, the PE and selection samples, the compact catalog, the
+    The parameter vector, the PE and selection samples, the compact catalog, the
     observed-density cache, the kernel pin (when there is one), the distance
     table and the ambient jit channels are jit arguments, never HLO
     constants; ``bound`` supplies only the static configuration (analysis,
@@ -1205,7 +1205,7 @@ def _require_admissible_kernel_pin(
 def _kernel_pin_premise(analysis: Analysis, z_depth):
     """The fixed cosmology and catalog parameters a pin is built and checked under.
 
-    The run's own decoder at an arbitrary coordinate: the plan fixes ``Om0``,
+    The run's own decoder at an arbitrary parameter vector: the plan fixes ``Om0``,
     ``w0``, ``wa``, ``delta``, ``sigma_kde`` whenever it admits a pin, so
     these are exactly the values every call sees (``H0`` and ``n0`` do not
     enter the kernel).
@@ -1273,7 +1273,7 @@ def _build_kernel_pin(analysis: Analysis, catalog, z_depth):
     """The bind-time catalog kernel pin of a plan that admits one, else None.
 
     The reference cosmology and catalog parameters come from the run's own
-    decoder at an arbitrary coordinate, so the pin sees exactly the fixed
+    decoder at an arbitrary parameter vector, so the pin sees exactly the fixed
     ``Om0``, ``w0``, ``wa``, ``delta``, ``sigma_kde`` and ``z_depth`` every
     call will (legacy ``_reference_params``, ``likelihood/factory.py:1054-1070``);
     ``ParameterPlan.kernel_pin_active`` guarantees none of them is sampled.
