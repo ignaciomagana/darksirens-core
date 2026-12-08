@@ -158,6 +158,14 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
 - `load_catalog` reads an optional `pixel_ids` dataset, each row's global
   HEALPix id, for a catalog file that holds a subset of pixels. Without it
   row `r` is pixel `r`.
+- `model(..., selection_z_horizon=z, pop_z_horizon=z)` (default `None` for
+  both): `selection_z_horizon` is a detection horizon, `P_det(z) = 0` beyond
+  it, applied to the selection integral only. `pop_z_horizon` removes the
+  population beyond it from the PE numerator and the selection integral
+  alike. A sample's redshift is taken at the proposal cosmology. Both apply
+  to spectral, incomplete- and complete-catalog analyses and are refused for
+  bright sirens. Set horizons are recorded in `ParameterPlan.z_horizons` and
+  change the run fingerprint.
 - `model(..., kernel_pin="auto"|"off")` (default `"auto"`): an
   incomplete-catalog analysis that samples none of `Om0`, `w0`, `wa`, `delta`,
   `sigma_kde` (`H0` may be sampled) evaluates the per-galaxy catalog kernel
