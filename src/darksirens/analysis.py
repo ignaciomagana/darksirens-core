@@ -330,7 +330,9 @@ class ParameterPlan:
     the likelihood is zero wherever any catalog's population vector leaves
     the support, and the fraction that keeps depends on which members are
     copied; the warning says so). It derives from the fixed values, so the
-    fingerprint block does not record it.
+    fingerprint block does not record it. ``z_horizons`` records
+    ``model(..., selection_z_horizon=..., pop_z_horizon=...)`` as ``(name,
+    redshift)`` pairs, ``()`` (the default) when neither is set.
     """
 
     labels: tuple[str, ...]
@@ -357,6 +359,7 @@ class ParameterPlan:
     n_catalog_population: int = 0
     angular_model: str = "isotropic"
     fixed_constraint_log_fraction: float = 0.0
+    z_horizons: tuple[tuple[str, float], ...] = ()
 
     @property
     def catalog_model_settings(self) -> dict:
@@ -1370,6 +1373,29 @@ def _bounds_keep_support(kind, lows, highs) -> bool:
     return True
 
 
+def _resolve_z_horizons(redshift, **horizons) -> tuple[tuple[str, float], ...]:
+    """Check ``model(selection_z_horizon=..., pop_z_horizon=...)``."""
+    out = []
+    for name, value in horizons.items():
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            raise TypeError(f"{name} must be a redshift, got {value!r}")
+        value = float(value)
+        if not (math.isfinite(value) and value > 0.0):
+            raise ValueError(f"{name} must be a finite redshift > 0, got {value}")
+        out.append((name, value))
+    if out and not isinstance(
+        redshift, (SpectralRedshift, IncompleteCatalogRedshift, CompleteCatalogRedshift)
+    ):
+        raise ValueError(
+            f"{', '.join(name for name, _ in out)} applies to spectral, incomplete- "
+            "and complete-catalog analyses with conditional sky weighting, not "
+            f"{type(redshift).__name__}"
+        )
+    return tuple(out)
+
+
 def _constraint_holds(kind, values) -> bool:
     """Whether fixed values satisfy a joint constraint (the model's own mask)."""
     if kind in ("ordered_le", "conditional_upper"):
@@ -1831,6 +1857,8 @@ def model(
     count_ratio=None,
     count_ratio_window=None,
     mixture_density=None,
+    selection_z_horizon=None,
+    pop_z_horizon=None,
 ) -> Analysis:
     """Construct an ordinary spectral, catalog, or bright-siren analysis.
 
@@ -2145,6 +2173,16 @@ def model(
     fingerprint changes with them; ``ds.decode_parameters`` returns the K
     vectors as ``catalog.populations``. Without it (the default) one
     population multiplies the whole mixture and nothing changes.
+
+    ``selection_z_horizon=z`` sets a detection horizon: ``P_det`` is zero
+    beyond ``z`` in the selection integral only. ``pop_z_horizon=z`` removes
+    the population beyond ``z`` from the PE numerator and the selection
+    integral alike. A sample's redshift is taken at the proposal cosmology.
+    Both apply to spectral, incomplete-catalog, and complete-catalog analyses
+    and raise ``ValueError`` for bright sirens and for
+    ``catalog_sky_weighting="field"``. The plan records them
+    (``ParameterPlan.z_horizons``) and a run fingerprint changes with them.
+    With neither set (the default) nothing changes.
     """
     if cosmology is None:
         cosmology = Cosmology()
@@ -2283,6 +2321,9 @@ def model(
         ],
         [(label, lo, hi) for label, lo, hi, _, opt_in in block if opt_in],
         survey_fixed,
+    )
+    z_horizons = _resolve_z_horizons(
+        redshift, selection_z_horizon=selection_z_horizon, pop_z_horizon=pop_z_horizon
     )
     if isinstance(redshift, BrightRedshift) and angular != "isotropic":
         raise ValueError(
@@ -2492,6 +2533,7 @@ def model(
         n_catalog_population=n_catalog_population,
         angular_model=str(angular),
         fixed_constraint_log_fraction=fixed_constraint_log_fraction,
+        z_horizons=z_horizons,
     )
     return Analysis(
         cosmology=cosmology,
