@@ -20,7 +20,7 @@ from .completeness import ObservedDensityCache, completion_curves
 from .models import IncompleteCatalogPriorState
 from .redshift import (
     CatalogKernelState,
-    SIGMA_EFF_FLOOR,
+    sigma_eff_floor,
     _fused_log_kw_eff,
     _inv_sig_eff,
     _log_kw_eff_rowmax,
@@ -399,7 +399,7 @@ def _row_marked_kernel_state(
     real = _row_real_mask(zs, ws, ngal)
     dzs = _padding_safe_widths(dzs, real)
     sig_eff = jnp.maximum(
-        jnp.sqrt(dzs**2 + sigma_kde**2), SIGMA_EFF_FLOOR
+        jnp.sqrt(dzs**2 + sigma_kde**2), sigma_eff_floor()
     )
     log_w = jnp.where(real, jnp.log(jnp.maximum(ws, 1.0e-300)), -jnp.inf)
     log_wh = jnp.where(real, log_w + log_h_row, -jnp.inf)

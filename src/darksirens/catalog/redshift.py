@@ -43,14 +43,23 @@ from darksirens.cosmology._grid import log_interp_zgrid, zgrid
 from darksirens.cosmology.distances import dV_of_z, threads_distance_table
 from darksirens.cosmology.parameters import H0_FID, CosmologyParameters
 
+from .settings import catalog_evaluation_settings
 from .types import CatalogParameters, GalaxyCatalog, GalaxyIndex, row_blocks
 
 jax.config.update("jax_enable_x64", True)
 
 _ZMAX: float = float(np.asarray(zgrid)[-1])
 _HALF_LOG_2PI: float = float(0.5 * np.log(2.0 * np.pi))
+# The default kernel-width floor; the active one is sigma_eff_floor().
 SIGMA_EFF_FLOOR: float = 1.0e-4
 _GL_NODES: int = 24
+
+
+def sigma_eff_floor() -> float:
+    """Return the active kernel-width floor (:mod:`darksirens.catalog.settings`)."""
+
+    return catalog_evaluation_settings().sigma_eff_floor
+
 _gl_x, _gl_w = np.polynomial.legendre.leggauss(_GL_NODES)
 # Concrete even when this module is first imported inside a jit trace (staged
 # jnp.asarray calls would leave leaked tracers in the module).
@@ -408,11 +417,13 @@ def _row_kernel_state(
     z_depth=None,
     log_Z=None,
     log_Z_depth=None,
+    sigma_floor=None,
 ):
     real = _row_real_mask(zs, ws, ngal)
     dzs = _padding_safe_widths(dzs, real)
     sig_eff = jnp.maximum(
-        jnp.sqrt(dzs**2 + sigma_kde**2), SIGMA_EFF_FLOOR
+        jnp.sqrt(dzs**2 + sigma_kde**2),
+        sigma_eff_floor() if sigma_floor is None else sigma_floor,
     )
     log_w = jnp.where(real, jnp.log(jnp.maximum(ws, 1.0e-300)), -jnp.inf)
     lse = logsumexp(log_w)
@@ -642,7 +653,7 @@ def _galaxy_list_log_kernel_norms(catalog, sigma_kde, log_g_grid, z_depth):
     n_rows, n_max = (int(n) for n in catalog.zgals.shape)
     zs = jnp.asarray(catalog.zgals).reshape(-1)[flat]
     dzs = jnp.asarray(catalog.dzgals).reshape(-1)[flat]
-    sig_eff = jnp.maximum(jnp.sqrt(dzs**2 + sigma_kde**2), SIGMA_EFF_FLOOR)
+    sig_eff = jnp.maximum(jnp.sqrt(dzs**2 + sigma_kde**2), sigma_eff_floor())
     z_his = (_ZMAX,) if z_depth is None else (_ZMAX, jnp.minimum(z_depth, _ZMAX))
 
     def norms(z, s):
@@ -1032,7 +1043,7 @@ def catalog_kernel_pin_digest(
     )
     _digest_array(h, "settings.zgrid", zgrid)
     _digest_value(h, "settings.gl_nodes", _GL_NODES)
-    _digest_value(h, "settings.sigma_eff_floor", SIGMA_EFF_FLOOR)
+    _digest_value(h, "settings.sigma_eff_floor", sigma_eff_floor())
     _digest_value(h, "settings.sentinel_cut", _KERNEL_SENTINEL_CUT)
     _digest_value(h, "settings.distance_table_zmax", _distances.zMax)
     _digest_value(h, "settings.distance_table_nodes", _distances._ZGRID_NODES)
@@ -1463,7 +1474,7 @@ def kernel_window(
         if n_max:
             dz = _host_rows(catalog.dzgals, rows)
             sig = np.where(
-                real, np.maximum(np.sqrt(dz**2 + sigma**2), SIGMA_EFF_FLOOR), 0.0
+                real, np.maximum(np.sqrt(dz**2 + sigma**2), sigma_eff_floor()), 0.0
             )
             sig_max[rows] = sig.max(axis=1)
     half_width = _window_k(ngals, eps) * sig_max * (1.0 + _WINDOW_WIDTH_MARGIN)
@@ -1548,7 +1559,7 @@ def kernel_window_ok(catalog: GalaxyCatalog, sigma_kde):
     size = int(window.size)
     real = jnp.arange(n_max)[None, :] < ngals[:, None]
     sig = jnp.where(
-        real, jnp.maximum(jnp.sqrt(dz**2 + sigma_kde**2), SIGMA_EFF_FLOOR), 0.0
+        real, jnp.maximum(jnp.sqrt(dz**2 + sigma_kde**2), sigma_eff_floor()), 0.0
     )
     need = _window_k(ngals, window.tolerance, jnp) * jnp.max(sig, axis=1)
     ok = jnp.all(half_width >= need * (1.0 + _WINDOW_CHECK_MARGIN))
@@ -1706,6 +1717,7 @@ def _log_catalog_prior_impl(
     cosmo: CosmologyParameters,
     params: CatalogParameters,
     catalog: GalaxyCatalog,
+    sigma_floor: float,
 ):
     if params.z_depth is not None:
         # The legacy direct prior has no depth (legacy passes it to the state
@@ -1730,13 +1742,45 @@ def _log_catalog_prior_impl(
         params.sigma_kde,
         log_g_grid,
         None,
+        sigma_floor=sigma_floor,
     )
     return log_interp_zgrid(z, log_g_grid) + _logsumexp_neginf_safe(
         log_kw + norm.logpdf(z, zs, sig_eff)
     )
 
 
-@threads_distance_table()
+# The floor is a static argument of the two compiled helpers, so a floor set
+# after their first call compiles a new program instead of reusing the old one.
+@threads_distance_table(static_argnames=("sigma_floor",))
+def _log_catalog_prior_at_floor(
+    z,
+    row,
+    cosmo: CosmologyParameters,
+    params: CatalogParameters,
+    catalog: GalaxyCatalog,
+    distance_table=None,
+    sigma_floor: float = SIGMA_EFF_FLOOR,
+):
+    return _log_catalog_prior_impl(z, row, cosmo, params, catalog, sigma_floor)
+
+
+@threads_distance_table(static_argnames=("sigma_floor",))
+def _log_catalog_prior_vmap_at_floor(
+    z,
+    row,
+    cosmo: CosmologyParameters,
+    params: CatalogParameters,
+    catalog: GalaxyCatalog,
+    distance_table=None,
+    sigma_floor: float = SIGMA_EFF_FLOOR,
+):
+    return vmap(
+        lambda zi, ri: _log_catalog_prior_impl(
+            zi, ri, cosmo, params, catalog, sigma_floor
+        )
+    )(z, row)
+
+
 def log_catalog_prior(
     z,
     row,
@@ -1750,13 +1794,21 @@ def log_catalog_prior(
     It has no survey depth: ``params.z_depth`` must be ``None`` (a depth
     raises ``ValueError``; :func:`eval_log_catalog_prior_state` on a state
     from :func:`build_catalog_kernel_state` evaluates a depth-limited
-    catalog).
+    catalog). The kernel-width floor is the active ``sigma_eff_floor`` at
+    each call.
     """
 
-    return _log_catalog_prior_impl(z, row, cosmo, params, catalog)
+    return _log_catalog_prior_at_floor(
+        z,
+        row,
+        cosmo,
+        params,
+        catalog,
+        distance_table=distance_table,
+        sigma_floor=sigma_eff_floor(),
+    )
 
 
-@threads_distance_table()
 def log_catalog_prior_vmap(
     z,
     row,
@@ -1770,9 +1822,20 @@ def log_catalog_prior_vmap(
     As :func:`log_catalog_prior`, ``params.z_depth`` must be ``None``.
     """
 
-    return vmap(
-        lambda zi, ri: _log_catalog_prior_impl(zi, ri, cosmo, params, catalog)
-    )(z, row)
+    return _log_catalog_prior_vmap_at_floor(
+        z,
+        row,
+        cosmo,
+        params,
+        catalog,
+        distance_table=distance_table,
+        sigma_floor=sigma_eff_floor(),
+    )
+
+
+# The compiled programs, at the default floor unless ``sigma_floor`` is given.
+log_catalog_prior.jitted = _log_catalog_prior_at_floor.jitted
+log_catalog_prior_vmap.jitted = _log_catalog_prior_vmap_at_floor.jitted
 
 
 __all__ = [
@@ -1786,6 +1849,7 @@ __all__ = [
     "KERNEL_WIDTHS_BELOW_ZERO_MAX",
     "PinnedCatalogKernel",
     "SIGMA_EFF_FLOOR",
+    "sigma_eff_floor",
     "build_catalog_kernel_state",
     "build_pinned_catalog_kernel",
     "catalog_kernel_pin_digest",

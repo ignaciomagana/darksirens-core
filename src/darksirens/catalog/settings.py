@@ -83,10 +83,24 @@ tolerance) keeps refusing a case it cannot serve, as before.
     view (a field target) attaches a window with
     :func:`darksirens.catalog.redshift.with_kernel_window`.
 
+``sigma_eff_floor``
+    The lower bound on each galaxy's kernel width,
+    ``sigma_i = max(sqrt(dz_i^2 + sigma_kde^2), sigma_eff_floor)``.  It is
+    ``1e-4`` by default and historically, and a smaller floor resolves
+    catalogs with very small redshift errors more sharply.  Unlike the three
+    settings above it selects a different kernel, not another evaluation of
+    the frozen one: any other value changes the likelihood, and it enters
+    the fingerprint and the kernel pin digest.  It has no ``"auto"`` and
+    refuses anything but a finite number above zero.
+    :func:`darksirens.catalog.redshift.log_catalog_prior` and
+    ``log_catalog_prior_vmap`` read it on every call (it keys their compiled
+    programs); a bound likelihood keeps the floor it was bound with.
+
 Configure with :func:`configure_catalog_evaluation` or the environment
 variables ``DARKSIRENS_CATALOG_KERNEL_LAYOUT``,
-``DARKSIRENS_CATALOG_MISSING_DENSITY`` and ``DARKSIRENS_CATALOG_KERNEL_WINDOW``
-(read at import; ``"auto"``, ``"off"`` or a tolerance).  Like the population
+``DARKSIRENS_CATALOG_MISSING_DENSITY``, ``DARKSIRENS_CATALOG_KERNEL_WINDOW``
+(``"auto"``, ``"off"`` or a tolerance) and
+``DARKSIRENS_CATALOG_SIGMA_EFF_FLOOR`` (all read at import).  Like the population
 normalisation settings they are read when a likelihood is bound or traced, so
 set them before binding.
 
@@ -124,6 +138,7 @@ DEFAULTS = {
     "kernel_layout": "galaxy_list",
     "missing_density": "auto",
     "kernel_window": "auto",
+    "sigma_eff_floor": 1.0e-4,
 }
 #: The historical values (the defaults before 2026-10-02), which reproduce a
 #: run made before the change bit for bit.  The fingerprint leaves them out.
@@ -131,11 +146,13 @@ HISTORICAL_DEFAULTS = {
     "kernel_layout": "padded",
     "missing_density": "grid",
     "kernel_window": None,
+    "sigma_eff_floor": 1.0e-4,
 }
 _ENV = {
     "kernel_layout": "DARKSIRENS_CATALOG_KERNEL_LAYOUT",
     "missing_density": "DARKSIRENS_CATALOG_MISSING_DENSITY",
     "kernel_window": "DARKSIRENS_CATALOG_KERNEL_WINDOW",
+    "sigma_eff_floor": "DARKSIRENS_CATALOG_SIGMA_EFF_FLOOR",
 }
 _CHOICES = {"kernel_layout": KERNEL_LAYOUTS, "missing_density": MISSING_DENSITY_MODES}
 
@@ -162,6 +179,24 @@ def _kernel_window_tolerance(value):
     return eps
 
 
+def _sigma_eff_floor(value):
+    """Return the kernel-width floor as a finite float > 0."""
+
+    message = (
+        f"sigma_eff_floor must be a finite number > 0, got {value!r} "
+        f"(env {_ENV['sigma_eff_floor']})"
+    )
+    if isinstance(value, bool):
+        raise ValueError(message)
+    try:
+        floor = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(message) from None
+    if not (math.isfinite(floor) and floor > 0.0):
+        raise ValueError(message)
+    return floor
+
+
 @dataclass(frozen=True)
 class CatalogEvaluationSettings:
     """Evaluation of the incomplete-catalog terms (see the module docstring)."""
@@ -173,6 +208,9 @@ class CatalogEvaluationSettings:
     kernel_window: float | str | None = os.environ.get(
         _ENV["kernel_window"], DEFAULTS["kernel_window"]
     )
+    sigma_eff_floor: float = os.environ.get(
+        _ENV["sigma_eff_floor"], DEFAULTS["sigma_eff_floor"]
+    )
 
     def __post_init__(self):
         for name, choices in _CHOICES.items():
@@ -183,6 +221,9 @@ class CatalogEvaluationSettings:
                 )
         object.__setattr__(
             self, "kernel_window", _kernel_window_tolerance(self.kernel_window)
+        )
+        object.__setattr__(
+            self, "sigma_eff_floor", _sigma_eff_floor(self.sigma_eff_floor)
         )
 
     def to_dict(self) -> dict:
@@ -237,6 +278,7 @@ def configure_catalog_evaluation(
     kernel_layout: str | None = None,
     missing_density: str | None = None,
     kernel_window: float | str | None = None,
+    sigma_eff_floor: float | None = None,
 ) -> CatalogEvaluationSettings:
     """Update the catalog evaluation settings and return them.
 
@@ -247,6 +289,8 @@ def configure_catalog_evaluation(
     missing_density="grid", kernel_window="off"``.  Configure before
     binding or tracing a likelihood: a jitted likelihood keeps the layout it
     was traced with, and a binding keeps the window it was bound with.
+    ``sigma_eff_floor`` is not a layout: it changes values (see the module
+    docstring).
     """
 
     global _SETTINGS
@@ -257,6 +301,7 @@ def configure_catalog_evaluation(
             "kernel_layout": kernel_layout,
             "missing_density": missing_density,
             "kernel_window": kernel_window,
+            "sigma_eff_floor": sigma_eff_floor,
         }.items()
         if value is not None
     }
