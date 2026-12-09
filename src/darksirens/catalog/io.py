@@ -53,7 +53,7 @@ def _sort_rows_by_z(zgals, dzgals, wgals, ngals):
     return z_sorted, take(dzgals), take(wgals), ng
 
 
-def _require_file_contract(path, nside, zgals, dzgals, wgals, ngals):
+def _require_file_contract(path, nside, zgals, dzgals, wgals, ngals, pixel_ids=None):
     """Refuse a file whose rows cannot be the HEALPix pixels its ``nside`` names.
 
     Row ``r`` of the file is RING pixel ``r``, so the file may hold at most
@@ -61,6 +61,9 @@ def _require_file_contract(path, nside, zgals, dzgals, wgals, ngals):
     samples would be matched to the wrong rows) or rows nothing can read. A
     file with fewer rows covers only the first pixels of its sky and binds
     only when no sample falls beyond them, so it is accepted with a warning.
+    With ``pixel_ids`` row ``r`` is pixel ``pixel_ids[r]`` instead: the ids
+    must be distinct integers in ``[0, 12 * nside**2)``, and a subset of the
+    sky is the intent, so it does not warn.
     The arrays are then checked with :func:`validate_catalog`, the checks
     that do not depend on the model. A negative redshift of a real galaxy
     warns: the kernel is defined for it (it is truncated at zero) and
@@ -71,19 +74,28 @@ def _require_file_contract(path, nside, zgals, dzgals, wgals, ngals):
         raise ValueError(f"{path}: nside attribute must be a positive integer, got {nside}")
     try:
         validate_catalog(
-            GalaxyCatalog(np.pi / (3.0 * nside * nside), zgals, dzgals, wgals, ngals)
+            GalaxyCatalog(
+                np.pi / (3.0 * nside * nside), zgals, dzgals, wgals, ngals, pixel_ids
+            )
         )
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from None
     n_rows = int(zgals.shape[0])
     n_pix = 12 * nside * nside
+    if pixel_ids is not None and pixel_ids.size:
+        lo, hi = int(pixel_ids.min()), int(pixel_ids.max())
+        if lo < 0 or hi >= n_pix:
+            raise ValueError(
+                f"{path}: pixel_ids span [{lo}, {hi}] but nside={nside} has "
+                f"pixels 0..{n_pix - 1}"
+            )
     if n_rows > n_pix:
         raise ValueError(
             f"{path}: {n_rows} rows but nside={nside} has only {n_pix} pixels "
             "(row r is HEALPix RING pixel r); the nside attribute is wrong or "
             "the file holds surplus rows"
         )
-    if n_rows < n_pix:
+    if pixel_ids is None and n_rows < n_pix:
         warnings.warn(
             f"{path}: {n_rows} rows for nside={nside} ({n_pix} pixels); the rows "
             f"are read as RING pixels 0..{n_rows - 1} and a GW sample in any other "
@@ -126,7 +138,9 @@ def load_catalog(path, *, sort_rows_by_z=True) -> CatalogStore:
 
     A ``ValueError`` is raised for a file with more rows than ``12 * nside**2``,
     for a ``z_depth`` attribute that is not a finite redshift above zero, and
-    for arrays :func:`validate_catalog` refuses. Fewer rows than pixels, and a
+    for arrays :func:`validate_catalog` refuses (duplicate ``pixel_ids``
+    among them), and for ``pixel_ids`` outside the sky of ``nside``. Fewer rows
+    than pixels without ``pixel_ids``, and a
     negative redshift of a real galaxy, emit a ``UserWarning``. The checks
     that depend on the model are made at bind, not here: a real galaxy beyond
     the redshift grid or too many kernel widths below zero, and a ``z_depth``
@@ -145,23 +159,15 @@ def load_catalog(path, *, sort_rows_by_z=True) -> CatalogStore:
         ngals = np.asarray(handle["ngals"])
         dzgals = np.asarray(handle["dzgals"])
         wgals = np.asarray(handle["wgals"])
-        pixel_ids = (
-            np.asarray(handle["pixel_ids"], dtype=np.int64)
-            if "pixel_ids" in handle
-            else None
-        )
-
-    if pixel_ids is not None and pixel_ids.shape != (zgals.shape[0],):
-        raise ValueError(
-            f"{path}: {zgals.shape[0]} catalog rows but pixel_ids has shape "
-            f"{pixel_ids.shape}; they must match"
-        )
+        pixel_ids = np.asarray(handle["pixel_ids"]) if "pixel_ids" in handle else None
 
     try:
         z_depth = check_survey_depth(z_depth)
     except ValueError as exc:
         raise ValueError(f"{path}: {exc}") from None
-    _require_file_contract(path, nside, zgals, dzgals, wgals, ngals)
+    _require_file_contract(path, nside, zgals, dzgals, wgals, ngals, pixel_ids)
+    if pixel_ids is not None:
+        pixel_ids = pixel_ids.astype(np.int64, copy=False)
     if sort_rows_by_z:
         zgals, dzgals, wgals, ngals = _sort_rows_by_z(
             zgals, dzgals, wgals, ngals

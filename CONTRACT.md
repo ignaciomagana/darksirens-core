@@ -152,8 +152,9 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   `fixed=`. A parameter whose prior is not uniform, one that is also fixed,
   or a fixed population preset raises `ValueError`.
 - `load_catalog` reads an optional `pixel_ids` dataset, each row's global
-  HEALPix id, for a catalog file that holds a subset of pixels. Without it
-  row `r` is pixel `r`.
+  HEALPix id, for a catalog file that holds a subset of pixels. The ids must
+  be distinct integers in `[0, 12 * nside**2)`, or the load raises
+  `ValueError`. Without the dataset row `r` is pixel `r`.
 - `model(..., kernel_pin="auto"|"off")` (default `"auto"`): an
   incomplete-catalog analysis that samples none of `Om0`, `w0`, `wa`, `delta`,
   `sigma_kde` (`H0` may be sampled) evaluates the per-galaxy catalog kernel

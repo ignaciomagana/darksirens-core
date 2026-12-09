@@ -88,10 +88,16 @@ def test_load_catalog_pixel_subset_maps_rows_to_global_pixels(tmp_path):
 
     path = tmp_path / "catalog.h5"
     _write_catalog(path, pixel_ids=np.array([7, 40], dtype=np.int64))
-    store = load_catalog(path)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # a subset is not a truncated sky
+        store = load_catalog(path)
     np.testing.assert_array_equal(store.catalog.unique_pixels, [7, 40])
     view = compact_catalog(store.catalog, np.array([40, 7, 40]))
     np.testing.assert_array_equal(view.sample_to_row, [1, 0, 1])
+    for bad, match in (([7, 7], "duplicate"), ([7, 192], r"pixel_ids span \[7, 192\]")):
+        _write_catalog(path, pixel_ids=np.array(bad, dtype=np.int64))
+        with pytest.raises(ValueError, match=match):
+            load_catalog(path)
 
 
 def test_gw_facades_delegate_after_runtime_configuration(monkeypatch):
