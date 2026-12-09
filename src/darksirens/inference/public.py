@@ -56,6 +56,8 @@ _BACKEND_OPTIONS = frozenset({
     "dynesty_walks",
     "dynesty_batch",
     "dynesty_diagnostics",
+    "dynesty_diagnostics_interval",
+    "dynesty_diagnostics_overwrite",
     "run_dir",
     "save_path",
     # NumPyro NUTS.

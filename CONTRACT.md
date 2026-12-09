@@ -147,6 +147,18 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   that violate a model's joint prior constraint (for example
   `lambda_0 + lambda_1 <= 1`), or leave the pair's sampled member no prior
   support, raise `ValueError` with or without `allow_out_of_prior`.
+- `Population(name, priors={parameter: (lower, upper), ...})` replaces the
+  uniform prior bounds of the named sampled population parameters, keyed like
+  `fixed=`. A parameter whose prior is not uniform, one that is also fixed,
+  or a fixed population preset raises `ValueError`, and so do bounds that
+  leave a joint prior constraint of the model no support (for example lower
+  bounds on `lambda_0` and `lambda_1` that sum to 1 or more). Bounds that
+  only cut into a constraint's region are sampled with likelihood-side
+  rejection, with the same warning as other non-default bounds.
+- `load_catalog` reads an optional `pixel_ids` dataset, each row's global
+  HEALPix id, for a catalog file that holds a subset of pixels. The ids must
+  be distinct integers in `[0, 12 * nside**2)`, or the load raises
+  `ValueError`. Without the dataset row `r` is pixel `r`.
 - `model(..., kernel_pin="auto"|"off")` (default `"auto"`): an
   incomplete-catalog analysis that samples none of `Om0`, `w0`, `wa`, `delta`,
   `sigma_kde` (`H0` may be sampled) evaluates the per-galaxy catalog kernel
@@ -408,6 +420,11 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   parameters, after the argument checks and before anything is bound. It
   never falls back to another backend. A plan with no free parameters needs
   no sampler and is never refused.
+- `infer(..., dynesty_diagnostics_interval=seconds,
+  dynesty_diagnostics_overwrite=True|False)`: the refresh period of the
+  Dynesty run and trace plots (default 600; must be > 0), and whether each
+  refresh replaces one `runplot.pdf`/`traceplot.pdf` pair instead of writing
+  a numbered pair (default `False`).
 - `infer(..., guard_report=True|False|n)` (ordinary analyses, and an
   `InferenceTarget` that exposes what the report reads; see the
   `InferenceTarget` seam) evaluates the bound likelihood's diagnostics
@@ -786,6 +803,8 @@ sets defaults for `XLA_PYTHON_CLIENT_PREALLOCATE` and
   NumPy 1.26.4, SciPy 1.12.0 and h5py 3.12.1;
 - x64 is enabled before float64 scientific grids are constructed;
 - `DARKSIRENS_ZMAX` retains the frozen grid meaning;
+- `DARKSIRENS_NZ` sets the node count of that grid (unset or 0 keeps the
+  default rule; below 2 raises at import) and enters the run fingerprint;
 - standardized posterior and injection proposals use the canonical
   `(m1det, q, dL)` sample-coordinate convention;
 - the source-to-detector Jacobian is owned by one core weighting path;

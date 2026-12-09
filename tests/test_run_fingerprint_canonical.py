@@ -235,11 +235,13 @@ def test_import_time_environment_settings_change_core_numerics():
     default = _probe({})
     moved = _probe({
         "DARKSIRENS_ZMAX": "2.5",
+        "DARKSIRENS_NZ": "500",
         "DARKSIRENS_GP_ZNORM_HI": "4.0",
         "DARKSIRENS_GW_N_MASS": "321",
     })
     assert default["numerics"]["redshift_grid"]["zmax"] == 5.0
     assert moved["numerics"]["redshift_grid"]["zmax"] == 2.5
+    assert moved["numerics"]["redshift_grid"]["nodes"] == 500
     assert moved["numerics"]["distance_table_grid"]["zmax"] == 2.5
     assert moved["numerics"]["gp_redshift_normaliser"]["z_hi"] == 4.0
     # The angular normaliser follows the shared grid when not overridden.
@@ -252,6 +254,7 @@ def test_import_time_environment_settings_change_core_numerics():
     assert moved["advisory"]["environment"] == {
         "DARKSIRENS_GP_ZNORM_HI": "4.0",
         "DARKSIRENS_GW_N_MASS": "321",
+        "DARKSIRENS_NZ": "500",
         "DARKSIRENS_ZMAX": "2.5",
     }
     # The advisory block does not feed the digest.
