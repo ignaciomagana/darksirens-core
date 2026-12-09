@@ -151,10 +151,6 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   uniform prior bounds of the named sampled population parameters, keyed like
   `fixed=`. A parameter whose prior is not uniform, one that is also fixed,
   or a fixed population preset raises `ValueError`.
-- `Population("gwtc4_fiducial_bpl2peaks", ...)` is the model of
-  `gwtc5_fiducial_bpl2peaks` with the GWTC-4.0 release medians as its fixed
-  values; its `mu_chi` and `sigma_chi` are the `chi_eff` mean and standard
-  deviation implied by the release's component-spin model.
 - `load_catalog` reads an optional `pixel_ids` dataset, each row's global
   HEALPix id, for a catalog file that holds a subset of pixels. Without it
   row `r` is pixel `r`.

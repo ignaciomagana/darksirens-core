@@ -687,9 +687,6 @@ class GWTC5FiducialBPL2PeaksPairing(PairingModel):
 class GWTC5FiducialBPL2PeaksPopulationModel:
     """GWTC-5 fiducial DefaultBBH Broken Power Law + 2 Peaks model.
 
-    GWTC-4.0 uses the same form and hyperparameters; the
-    ``gwtc4_fiducial_bpl2peaks`` preset is this class with GWTC-4.0 medians.
-
     ``spin_component`` may be overridden with any :class:`SpinModel`.  The
     default is a truncated Gaussian in chi_eff (the ``gwtc5_fiducial_bpl2peaks``
     preset), which is not GWTC-5.0's spin model.  GWTC-5.0's Default BBH spin
