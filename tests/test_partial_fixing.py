@@ -788,3 +788,8 @@ def test_population_priors_replace_uniform_bounds():
     assert parameter_plan_semantic(base.parameters) != parameter_plan_semantic(
         narrowed.parameters
     )
+    with pytest.raises(ValueError, match="simplex.*no support"):
+        model(
+            cosmology=COSMOLOGY,
+            population=Population(_GWTC5, priors={_L0: (0.6, 1.0), _L1: (0.5, 1.0)}),
+        )

@@ -150,7 +150,11 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
 - `Population(name, priors={parameter: (lower, upper), ...})` replaces the
   uniform prior bounds of the named sampled population parameters, keyed like
   `fixed=`. A parameter whose prior is not uniform, one that is also fixed,
-  or a fixed population preset raises `ValueError`.
+  or a fixed population preset raises `ValueError`, and so do bounds that
+  leave a joint prior constraint of the model no support (for example lower
+  bounds on `lambda_0` and `lambda_1` that sum to 1 or more). Bounds that
+  only cut into a constraint's region are sampled with likelihood-side
+  rejection, with the same warning as other non-default bounds.
 - `load_catalog` reads an optional `pixel_ids` dataset, each row's global
   HEALPix id, for a catalog file that holds a subset of pixels. The ids must
   be distinct integers in `[0, 12 * nside**2)`, or the load raises

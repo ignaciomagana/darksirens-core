@@ -1337,7 +1337,37 @@ def _apply_population_priors(population, model_obj, labels, lower, upper, kinds)
             f"{population.model_name!r}; use a label from {list(labels)} or a "
             f"name from {[name for name in names if name]}"
         )
+    # A fixed member is checked against these bounds by _check_fixed_constraints.
+    fixed = {i for key in fixed_keys for i in by_key.get(key, ())}
+    for kind, group in getattr(model_obj, "constraint_groups", None) or ():
+        members = [str(label) for label in group]
+        if not all(label in labels for label in members):
+            continue
+        idx = [labels.index(label) for label in members]
+        if fixed.intersection(idx) or not seen.intersection(idx):
+            continue
+        if not _bounds_keep_support(
+            kind, [lower[i] for i in idx], [upper[i] for i in idx]
+        ):
+            raise ValueError(
+                f"priors {({labels[i]: (lower[i], upper[i]) for i in idx})} leave "
+                f"the model's joint prior constraint {kind}{tuple(members)} no "
+                "support; the likelihood would be zero everywhere"
+            )
     return lower, upper
+
+
+def _bounds_keep_support(kind, lows, highs) -> bool:
+    """Return whether a box of prior bounds meets a joint constraint's region."""
+    if kind in ("ordered_le", "conditional_upper"):
+        return lows[0] < highs[1]
+    if kind == "simplex":
+        return lows[0] + lows[1] < 1.0
+    if kind == "ball3":
+        nearest = [0.0 if lo <= 0.0 <= hi else min(abs(lo), abs(hi))
+                   for lo, hi in zip(lows, highs)]
+        return sum(value * value for value in nearest) < 1.0
+    return True
 
 
 def _constraint_holds(kind, values) -> bool:
