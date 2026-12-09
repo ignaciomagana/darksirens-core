@@ -30,7 +30,7 @@ HISTORICAL_PAIRING = dict(pairing_norm="per_sample")
 
 @contextlib.contextmanager
 def catalog_settings(**kwargs):
-    """Set catalog evaluation settings for a block and restore them all after."""
+    """Set catalog evaluation settings for a block and restore all three after."""
 
     before = catalog_evaluation_settings()
     configure_catalog_evaluation(**kwargs)
@@ -41,7 +41,6 @@ def catalog_settings(**kwargs):
             kernel_layout=before.kernel_layout,
             missing_density=before.missing_density,
             kernel_window="off" if before.kernel_window is None else before.kernel_window,
-            sigma_eff_floor=before.sigma_eff_floor,
         )
 
 

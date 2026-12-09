@@ -6,7 +6,6 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from _historical_settings import catalog_settings
 from darksirens.catalog.redshift import (
     SIGMA_EFF_FLOOR,
     build_catalog_kernel_state,
@@ -71,11 +70,6 @@ def test_sigma_eff_floor_keeps_spectroscopic_galaxy_live():
     )
     assert float(state.sig_eff[1, 0]) == SIGMA_EFF_FLOOR
     assert np.isfinite(float(state.log_kw[1, 0]))
-    with catalog_settings(sigma_eff_floor=1e-5):
-        narrow = build_catalog_kernel_state(
-            COSMO, CatalogParameters(delta=0.0, sigma_kde=0.0), _catalog()
-        )
-    assert float(narrow.sig_eff[1, 0]) == 1e-5
 
 
 def test_each_occupied_row_is_a_unit_mass_redshift_density():

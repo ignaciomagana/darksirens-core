@@ -549,10 +549,7 @@ p(z | galaxy i) = N(z; z_i, sigma_i) g(z) / Z_i,    g(z) = dV_c/dz (1 + z)^delta
 sigma_i = max(sqrt(dz_i^2 + sigma_kde^2), 1e-4),    Z_i = integral of N(z; z_i, sigma_i) g(z) dz,
 ```
 
-with `z_i` and `dz_i` the catalog's stored redshift and its uncertainty. The
-floor `1e-4` is the default of
-`configure_catalog_evaluation(sigma_eff_floor=...)`
-(`DARKSIRENS_CATALOG_SIGMA_EFF_FLOOR`). Read
+with `z_i` and `dz_i` the catalog's stored redshift and its uncertainty. Read
 as Bayes' theorem for the galaxy's true redshift `z`, this is a Gaussian
 redshift likelihood (width taken at the stored redshift) times a prior
 `g(z)`: the smooth comoving volume, the same along every line of sight. The
