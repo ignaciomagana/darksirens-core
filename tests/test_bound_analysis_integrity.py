@@ -186,6 +186,26 @@ def test_a_trace_after_the_missing_density_form_changed_is_refused():
         assert np.isfinite(float(bound(theta)))
 
 
+def test_a_trace_after_the_kernel_width_floor_changed_is_refused():
+    """The kernel-width floor is read when a program is traced. A first trace,
+    or the guard report's later one, under another floor evaluated that
+    floor's likelihood with no error, while the fingerprint of the binding
+    recorded the floor it was bound with."""
+    bound = _quiet_bind(_pooled(A_DEEP))
+    theta = _points(bound.analysis, 1)[0]
+    before = bound._trace_settings[1].sigma_eff_floor
+    other = before / 10.0
+    refused = f"sigma_eff_floor {before!r} -> {other!r}"
+    with catalog_settings(sigma_eff_floor=other):
+        with pytest.raises(RuntimeError, match=refused):
+            bound(theta)
+    value = float(bound(theta))
+    with catalog_settings(sigma_eff_floor=other):
+        with pytest.raises(RuntimeError, match=refused):
+            bound.diagnostics(theta)
+    assert float(bound.diagnostics(theta).log_likelihood) == pytest.approx(value, rel=1e-12)
+
+
 # ---------------------------------------------------------------------------
 # The resolved soft guard and a directly built pooled record
 
