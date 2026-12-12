@@ -2875,3 +2875,15 @@ coverage.
   TinyNS 0.x keeps its rule. A run without `tinyns_checkpoint_path_out` is
   unchanged, and no sampler result changes.
   `tests/test_run_fingerprint_coverage.py`.
+- **A fresh TinyNS 1.x `InferenceTarget` run over an existing checkpoint is
+  refused before its fingerprint is written.** TinyNS 1.x already refused
+  such a run (`FileExistsError`), but inside the sampler call, after
+  `ds.infer` had replaced the `run_fingerprint.json` beside that checkpoint
+  with the new run's. The gate then refused the checkpoint's own resume
+  (naming the other run as its writer) and let the other configuration
+  resume it. The same `FileExistsError` is now raised before anything is
+  written. Nothing else changes: the refused runs were refused before, and
+  every accepted run is unchanged. A fresh dynesty run over an existing
+  checkpoint is unchanged (it still writes its fingerprint before dynesty's
+  first save); what it should do is left to the owner.
+  `tests/test_tinyns_v1_adapter.py`.

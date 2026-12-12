@@ -461,12 +461,26 @@ def _stamp_target_fingerprint(target, sampler, opts):
 
     Gates the resume (a mismatch raises ``ResumeFingerprintError`` unless
     ``resume_force=True``) and writes ``run_fingerprint.json`` beside every
-    checkpoint the run writes. A run with no checkpoint persists nothing to
-    resume, so nothing is built or written. Returns the digest, or ``None``.
+    checkpoint the run writes. A fresh TinyNS 1.x run whose checkpoint path
+    already holds a file raises ``FileExistsError`` first, as the adapter
+    would, so the fingerprint of that file's run is kept. A run with no
+    checkpoint persists nothing to resume, so nothing is built or written.
+    Returns the digest, or ``None``.
     """
     write_dirs, resume_dir = _checkpoint_dirs(sampler, opts)
     if not write_dirs and resume_dir is None:
         return None
+    if sampler == "tinyns" and resume_dir is None and _tinyns_is_v1():
+        # TinyNS 1.x refuses a fresh run over an existing checkpoint
+        # (check_v1_checkpoint_file, inside run_sampler). Refuse before this
+        # run's fingerprint replaces the one that describes that checkpoint.
+        from darksirens.inference.checkpointing import plan_from_opts
+        from darksirens.inference.tinyns_v1_adapter import (
+            check_v1_checkpoint_file,
+            v1_checkpoint_path,
+        )
+
+        check_v1_checkpoint_file(*v1_checkpoint_path(opts, plan_from_opts(opts, "tinyns")))
     from darksirens.inference.run_fingerprint import (
         ResumeFingerprintError,
         gate_and_stamp_checkpoint_fingerprint,

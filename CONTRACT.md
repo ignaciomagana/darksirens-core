@@ -585,8 +585,10 @@ fingerprinted by `ds.infer`
 target-setting options (`sampler_semantic`: everything except checkpoint and
 resume machinery, progress printing and the preflight), and the target's
 optional `identity` and `provenance`. `run_fingerprint.json` is written beside
-every checkpoint the run writes; a resume whose checkpoint directory holds a
-different or no fingerprint raises `ResumeFingerprintError`, naming each
+every checkpoint the run writes (a fresh TinyNS 1.x run whose checkpoint path
+already holds a file raises `FileExistsError` before anything is written); a
+resume whose checkpoint directory holds a different or no fingerprint raises
+`ResumeFingerprintError`, naming each
 differing entry, unless the sampler option `resume_force=True` is given (the
 reference's forced-resume rules apply). The result then carries
 `run_fingerprint_digest`. A run without a checkpoint builds and writes nothing,
