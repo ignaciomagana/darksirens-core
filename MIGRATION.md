@@ -2810,3 +2810,20 @@ before.
 - CONTRACT.md's GP normaliser invariant states the accuracy of the default
   lattice rule at the prior corner.
 
+
+## Review fixes (2026-12-12)
+
+A review on 2026-12-12 confirmed findings against main at 0c81cb1. Each fix
+below is its own commit. No log-likelihood of an input that is still accepted
+changes: the changes are refusals of inputs that gave a wrong answer without
+an error, a fingerprint written where its checkpoint is, and test and CI
+coverage.
+
+- **Legacy-parity comparators.** `tools/compare_spectral_probe.py`,
+  `compare_cosmology_probe.py` and `compare_catalog_kernel_probe.py` passed a
+  value that was NaN on one side only (`abs(x - y)` is NaN, and the tolerance
+  test is False for NaN), and `compare_catalog_completeness_probe.py` also
+  passed +inf against -inf or against a finite value. NaN now agrees only with
+  NaN and an infinity only with the same infinity; anything else fails the
+  gate. Matching values print what they printed before.
+  `tests/test_compare_tools.py`.
