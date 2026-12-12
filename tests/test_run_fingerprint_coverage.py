@@ -655,3 +655,21 @@ def test_sampler_semantic_ignores_machinery_only():
     assert sampler_semantic("dynesty", base) != sampler_semantic("tinyns", base)
     walks = _sampler_namespace("dynesty", {"nlive": 10, "dynesty_walks": 25})
     assert sampler_semantic("dynesty", walks) != sampler_semantic("dynesty", base)
+
+
+@pytest.mark.parametrize(
+    "plots",
+    [
+        {"dynesty_diagnostics_interval": 3600, "dynesty_diagnostics_overwrite": True},
+        {"dynesty_diagnostics_interval": 600, "dynesty_diagnostics_overwrite": False},
+    ],
+)
+def test_sampler_semantic_ignores_the_dynesty_plot_cadence(plots):
+    # How often the diagnostic plots are drawn, and whether they replace one
+    # file pair, is presentation like dynesty_diagnostics itself: a requeue
+    # may change it (or pass it at its default) and still resume.
+    base = _sampler_namespace("dynesty", {"nlive": 10, "dynesty_diagnostics": True})
+    changed = _sampler_namespace(
+        "dynesty", {"nlive": 10, "dynesty_diagnostics": True, **plots}
+    )
+    assert sampler_semantic("dynesty", base) == sampler_semantic("dynesty", changed)
