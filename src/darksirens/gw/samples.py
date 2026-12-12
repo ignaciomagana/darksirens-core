@@ -330,6 +330,42 @@ def _decoded_event_names(f):
     )
 
 
+def _require_one_block_per_event(attrs, event_names, n_events, path, conversion_hint=""):
+    """Refuse a PE store that holds one event in more than one block.
+
+    gwcat's waveform_policy='all' writes an event once per sample set and
+    flags it homogeneous_sample_sets=False; the likelihood would count every
+    block as an independent detection. A store that records ``event_names``
+    must name each of its ``nobs`` blocks once. A store without the flag or
+    without names is not checked here.
+    """
+    problems = []
+    if "homogeneous_sample_sets" in attrs and not bool(attrs["homogeneous_sample_sets"]):
+        problems.append(
+            "homogeneous_sample_sets=False (waveform_policy="
+            f"{attrs.get('waveform_policy', '?')!r}): the file holds more than one "
+            "sample set of some event"
+        )
+    if event_names is not None:
+        if len(event_names) != n_events:
+            problems.append(f"{len(event_names)} event_names for nobs={n_events}")
+        repeated = sorted({name for name in event_names if event_names.count(name) > 1})
+        if repeated:
+            problems.append(
+                f"{len(repeated)} event(s) appear more than once in event_names "
+                f"({repeated[:5]})"
+            )
+    if problems:
+        raise RuntimeError(
+            f"PE store {path!r} does not hold exactly one sample block per event: "
+            + "; ".join(problems)
+            + ". The likelihood counts every block as an independent detection, so an "
+            "event held in more than one block is counted more than once; re-export "
+            "with one sample set per event (a waveform_policy other than 'all')."
+            + (f" {conversion_hint}" if conversion_hint else "")
+        )
+
+
 def _report_pe_weight_health(p_pe_2d, fmt, n_events, nsamp, f_attrs=None):
     good = p_pe_2d > 0.0
     w = np.where(good, 1.0 / np.where(good, p_pe_2d, 1.0), 0.0)
@@ -464,6 +500,7 @@ def load_gw_store(gw_path, fit_columns=None) -> GWStore:
             chi_amax = float("nan")
         attrs = _decoded_attrs(f)
         event_names = _decoded_event_names(f)
+        _require_one_block_per_event(attrs, event_names, n_events, gw_path, conversion_hint)
         record_fit_columns = (
             tuple(_decode_hdf5_attr(v) for v in np.atleast_1d(f.attrs["fit_columns"]))
             if "fit_columns" in f.attrs

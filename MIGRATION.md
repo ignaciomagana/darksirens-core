@@ -2827,3 +2827,14 @@ coverage.
   NaN and an infinity only with the same infinity; anything else fails the
   gate. Matching values print what they printed before.
   `tests/test_compare_tools.py`.
+- **A PE store that holds one event in more than one block is refused at
+  load** (`load_gw_store`, `RuntimeError`). gwcat's `waveform_policy='all'`
+  writes an event once per sample set and only flags it
+  (`homogeneous_sample_sets=False`, repeated `event_names`); the likelihood
+  counted every block as an independent detection, so that event's
+  `ln L_i - ln mu` entered twice. Refused: `homogeneous_sample_sets=False`, a
+  name that appears more than once in `event_names`, and `event_names` whose
+  length is not `nobs`. A store without the flag or without names loads as
+  before, and an accepted store loads the same values bit for bit. The
+  production PE stores (unique names, one per block,
+  `homogeneous_sample_sets=True`) pass. `tests/test_gw_store_contract.py`.
