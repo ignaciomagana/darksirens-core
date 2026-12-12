@@ -2343,6 +2343,12 @@ populations (`per_catalog_population`). Use this option there.
   Table VI) the normaliser is 0.38% low. `"exact"` integrates the kept part
   directly: within 3e-9 of scipy.quad there. For GWTC-5 the worst of 300 prior
   draws goes from 3.0e-4 to 6.8e-6.
+- **GWTC-5 MultiPeak mass (`gwtc5_multipeak`).** The whole mixture's kept
+  fraction is formed the same way. At alpha = 12, m_min = 2, delta_m = 10,
+  lambda_g = 0 (inside Table 5) the normaliser clips to 0 against a true
+  5.50e-5, and the density is then left unnormalised. `"exact"` is within 2e-9
+  of scipy.quad there. The worst of 2000 prior draws goes from 3.7e-2 to
+  4.4e-6.
 
 **Component-spin tilt mixture (opt-in, default unchanged).**
 `ComponentSpinModel(..., tilt_mixture="binary")` or

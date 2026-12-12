@@ -1223,11 +1223,37 @@ class GWTC5MultiPeakMass(MassComponent):
         Every member is truncated at ``m_min``, so the taper removes mass only
         inside ``[m_min, m_min + delta_m]``; that deficit is the only
         quadrature, on window-relative nodes (same construction as
-        :meth:`GWTC3PowerLawPeakMass._taper_window_grid`).
+        :meth:`GWTC3PowerLawPeakMass._taper_window_grid`).  Under the opt-in
+        ``population_norm="exact"`` the kept part of each member is integrated
+        directly instead, as in :meth:`GWTC3PowerLawPeakMass._norm`.
         """
         m_min, delta_m = theta[1], theta[3]
         t = jnp.linspace(0.0, 1.0, get_mass_grid().size)
         m_w = m_min + t * jnp.maximum(delta_m, 0.0)
+        if normalization_grid_settings().population_norm == "exact":
+            # Opt-in: the window trapezoid of p * S plus the closed-form mass
+            # of each member on [m_min + delta_m, m_max].  The default
+            # ``mass - deficit`` below subtracts the window rule's O(h^2)
+            # error from a number near 1: at alpha = 12, m_min = 2,
+            # delta_m = 10, lambda_g = 0 (inside Table 5) it clips to 0
+            # against a true 5.50e-5.
+            alpha, m_max = theta[0], theta[2]
+            w_pl, w_lo, w_hi = self._mixture_weights(theta[8], theta[9])
+            keep = sfilter_low(m_w, m_min, delta_m)
+            top = m_w[-1]
+            pl_rest = (_powerlaw_segment_norm(top, m_max, 1.0, alpha)
+                       / _pos(_powerlaw_segment_norm(m_min, m_max, 1.0, alpha)))
+            kept_pl = jnp.clip(jnp.trapezoid(self._powerlaw_pdf(m_w, alpha, m_min, m_max) * keep, m_w)
+                               + pl_rest, 0.0, 1.0)
+
+            def kept_peak(mu, sigma):
+                g, alive = self._peak_pdf(m_w, mu, sigma, m_min, m_max)
+                rest = (truncated_gaussian_norm(mu, sigma, top, m_max)
+                        / _pos(truncated_gaussian_norm(mu, sigma, m_min, m_max)))
+                return jnp.where(alive, jnp.clip(jnp.trapezoid(g * keep, m_w) + rest, 0.0, 1.0), 0.0)
+
+            return (w_pl * kept_pl + w_lo * kept_peak(theta[4], theta[5])
+                    + w_hi * kept_peak(theta[6], theta[7]))
         p_w, mass = self._mixture_pretaper(m_w, theta)
         deficit = jnp.trapezoid(p_w * (1.0 - sfilter_low(m_w, m_min, delta_m)), m_w)
         return jnp.clip(mass - deficit, 0.0, mass)
