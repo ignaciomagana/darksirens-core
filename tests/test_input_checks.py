@@ -54,6 +54,7 @@ from _catalog_model_fixtures import (
     gw_stores,
     theta_of,
 )
+from _historical_settings import catalog_settings
 
 jax.config.update("jax_enable_x64", True)
 
@@ -690,6 +691,29 @@ def test_width_rule_below_zero_reads_real_galaxies_in_every_block(monkeypatch):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         check_kernels_below_zero(edge, 0.01, 0.01)
+
+
+def test_width_rule_below_zero_counts_widths_of_the_active_kernel_floor():
+    # The kernel's width is max(sqrt(dz^2 + sigma_kde^2), sigma_eff_floor).
+    # At a 1e-5 floor a dz = 0 galaxy at z = -3e-4 is 30 widths below zero
+    # (its row's catalog term is -inf at every redshift); the rule counted
+    # 1e-4 widths (3) and passed it. At a 1e-3 floor one at z = -8e-4 is 0.8
+    # widths below zero and evaluated correctly; the rule refused it (8).
+    row = int(ROOMY[-1])
+    deep = _with_galaxy(STORE, row, -3.0e-4, dz=0.0).catalog
+    shallow = _with_galaxy(STORE, row, -8.0e-4, dz=0.0).catalog
+    with catalog_settings(sigma_eff_floor=1.0e-5):
+        with pytest.raises(
+            ValueError,
+            match=r"1 real galaxy lies more than 5 effective redshift widths below z = 0 "
+            r".* width 1e-05 at sigma_kde = 0, 30 widths\)",
+        ):
+            check_kernels_below_zero(deep, 0.0, 0.0)
+        with pytest.warns(UserWarning, match=r"when sigma_kde is below 6e-05"):
+            check_kernels_below_zero(deep, 0.0, 0.05)
+    with catalog_settings(sigma_eff_floor=1.0e-3), warnings.catch_warnings():
+        warnings.simplefilter("error")
+        check_kernels_below_zero(shallow, 0.0, 0.0)
 
 
 # ---------------------------------------------------------------------------

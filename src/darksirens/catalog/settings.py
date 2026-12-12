@@ -94,7 +94,8 @@ tolerance) keeps refusing a case it cannot serve, as before.
     refuses anything but a finite number above zero.
     :func:`darksirens.catalog.redshift.log_catalog_prior` and
     ``log_catalog_prior_vmap`` read it on every call (it keys their compiled
-    programs); a bound likelihood keeps the floor it was bound with.
+    programs); a binding refuses to trace its likelihood under another floor
+    than it was bound with (``RuntimeError``; bind again after changing it).
 
 Configure with :func:`configure_catalog_evaluation` or the environment
 variables ``DARKSIRENS_CATALOG_KERNEL_LAYOUT``,
