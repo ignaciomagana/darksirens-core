@@ -446,7 +446,8 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   (`DARKSIRENS_ZMAX`, default 5) raises `ValueError`; one at the top or
   below it is accepted whatever its width, including above a survey depth. A
   real redshift more than 5 effective widths
-  (`max(sqrt(dz**2 + sigma_kde**2), 1e-4)`) below zero raises `ValueError`
+  (`max(sqrt(dz**2 + sigma_kde**2), sigma_eff_floor)`, with the active
+  `configure_catalog_evaluation` floor, `1e-4` by default) below zero raises `ValueError`
   when that holds at the largest `sigma_kde` of the analysis, and emits a
   `UserWarning` when it holds only for part of a sampled `sigma_kde` prior.
   Negative redshifts within that reach are accepted. The checks run where
