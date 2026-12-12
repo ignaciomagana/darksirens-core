@@ -295,6 +295,22 @@ def _write_unfolded_pe(path, chieff=None, p_pe=None, **attrs):
     return path
 
 
+def test_declared_unfolded_pe_chieff_density_is_folded_in(tmp_path, monkeypatch):
+    # The PE fold multiplies p_pe by the chi_eff prior; this runs without
+    # gwcat, so the fold's direction is checked in every environment. The stub
+    # must depend on chi_eff: a constant cancels in the per-event normalisation.
+    monkeypatch.setattr(
+        gw_samples,
+        "chi_eff_prior_logprob",
+        lambda chieff, m1src, m2src, amax=0.99: np.log1p(np.abs(np.asarray(chieff))),
+    )
+    store = load_gw_store(_write_unfolded_pe(tmp_path / "pe_fold_stub.h5"))
+    w = (PE["p_pe"] * (1.0 + np.abs(PE["chieff"]))).reshape(NOBS, NSAMP)
+    np.testing.assert_allclose(
+        store.prior_wt, (w / w.sum(axis=1, keepdims=True)).ravel(), rtol=1e-14, atol=0
+    )
+
+
 def test_selection_fold_refuses_an_injection_beyond_amax(tmp_path):
     pytest.importorskip("gwcat.spin")
     # At m1 = 50, m2 = 25 gwcat's unmasked grid returns 2.7e-12 here, not zero.
@@ -446,3 +462,43 @@ def test_bootstrapped_pe_events_are_reported(tmp_path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         load_gw_store(path)
+
+
+# ---------------------------------------------------------------------------
+# One event, one block. gwcat's waveform_policy='all' writes an event once per
+# sample set and only flags it (homogeneous_sample_sets=False, repeated
+# event_names); the likelihood would count every block as a detection.
+
+@pytest.mark.parametrize(
+    "attrs, match",
+    [
+        ({"event_names": np.asarray(["GW_A", "GW_A"], dtype="S")},
+         r"1 event\(s\) appear more than once in event_names \(\['GW_A'\]\)"),
+        ({"event_names": np.asarray(["GW_A", "GW_B"], dtype="S"),
+          "homogeneous_sample_sets": False, "waveform_policy": "all"},
+         r"homogeneous_sample_sets=False \(waveform_policy='all'\)"),
+        ({"event_names": np.asarray(["GW_A"], dtype="S")},
+         r"1 event_names for nobs=2"),
+    ],
+)
+def test_pe_store_holding_an_event_more_than_once_is_refused(tmp_path, attrs, match):
+    path = tmp_path / "pe_repeated.h5"
+    write_pe(path)
+    with h5py.File(path, "a") as f:
+        for name, value in attrs.items():
+            f.attrs[name] = value
+    with pytest.raises(RuntimeError, match=r"does not hold exactly one sample block per event: .*" + match):
+        load_gw_store(path)
+
+
+def test_pe_store_with_one_block_per_named_event_loads(tmp_path):
+    path = tmp_path / "pe_named.h5"
+    write_pe(path)
+    with h5py.File(path, "a") as f:
+        f.attrs["event_names"] = np.asarray(["GW_A", "GW_B"], dtype="S")
+        f.attrs["homogeneous_sample_sets"] = True
+    store = load_gw_store(path)
+    assert store.event_names == ("GW_A", "GW_B")
+    unnamed = tmp_path / "pe_unnamed.h5"
+    write_pe(unnamed)
+    np.testing.assert_array_equal(store.prior_wt, load_gw_store(unnamed).prior_wt)

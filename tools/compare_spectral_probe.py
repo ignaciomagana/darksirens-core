@@ -49,7 +49,11 @@ def compare(a, b, path="root"):
         return
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         x, y = float(a), float(b)
-        if math.isnan(x) and math.isnan(y):
+        if math.isnan(x) or math.isnan(y):
+            # NaN agrees only with NaN: on one side, abs(x - y) is NaN and the
+            # tolerance test below would let it through.
+            if not (math.isnan(x) and math.isnan(y)):
+                failures.append(f"{path}: {x} != {y}")
             return
         if math.isinf(x) or math.isinf(y):
             if x != y:

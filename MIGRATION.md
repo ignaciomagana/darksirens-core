@@ -2810,3 +2810,95 @@ before.
 - CONTRACT.md's GP normaliser invariant states the accuracy of the default
   lattice rule at the prior corner.
 
+
+## Review fixes (2026-12-12)
+
+A review on 2026-12-12 confirmed findings against main at 0c81cb1. Each fix
+below is its own commit. No log-likelihood of an input that is still accepted
+changes: the changes are refusals of inputs that gave a wrong answer without
+an error, a fingerprint written where its checkpoint is, and test and CI
+coverage.
+
+- **Legacy-parity comparators.** `tools/compare_spectral_probe.py`,
+  `compare_cosmology_probe.py` and `compare_catalog_kernel_probe.py` passed a
+  value that was NaN on one side only (`abs(x - y)` is NaN, and the tolerance
+  test is False for NaN), and `compare_catalog_completeness_probe.py` also
+  passed +inf against -inf or against a finite value. NaN now agrees only with
+  NaN and an infinity only with the same infinity; anything else fails the
+  gate. Matching values print what they printed before.
+  `tests/test_compare_tools.py`.
+- **A PE store that holds one event in more than one block is refused at
+  load** (`load_gw_store`, `RuntimeError`). gwcat's `waveform_policy='all'`
+  writes an event once per sample set and only flags it
+  (`homogeneous_sample_sets=False`, repeated `event_names`); the likelihood
+  counted every block as an independent detection, so that event's
+  `ln L_i - ln mu` entered twice. Refused: `homogeneous_sample_sets=False`, a
+  name that appears more than once in `event_names`, and `event_names` whose
+  length is not `nobs`. A store without the flag or without names loads as
+  before, and an accepted store loads the same values bit for bit. The
+  production PE stores (unique names, one per block,
+  `homogeneous_sample_sets=True`) pass. `tests/test_gw_store_contract.py`.
+- **The pair gate refuses two PE-side event cuts that gwcat's own pair
+  validator refuses** (`require_matching_contract`, at bind). (1) A
+  `snr_min` written by gwcat's `select()`, which cuts the posterior-median
+  SNR, ANDed with any `far_max`: no injection detection mask reproduces it.
+  On a hashless 1.0/2.0 pair core inferred the PE statistic `far_or_snr`
+  from `far_max` plus `snr_min`, so it bound against the OR mask on the
+  injected SNR and mu came out too large. Such a store is recognised by the
+  `selection_spec` attr both gwcat PE writers stamp; a store without it
+  (darksirens-lensing's `public_inputs`, whose `snr_min` is the OR leg of the
+  LVK "FAR < 1 or SNR > 10" rule) is compared as before. (2) A `far_max` cut
+  that kept events with unknown FAR (`allow_missing_far=True` with
+  `n_events_missing_far > 0`), in any format. The production pairs (name
+  whitelist, no `far_max` or `snr_min`) bind as before, with the same
+  one-sided warning. `tests/test_public_loaders.py`.
+- **A 2.1 (chieff PE, chieff_reference selection) pair now compares the two
+  class-cut fields gwcat added to its hash after 2.1 shipped**
+  (`source_class_cut_estimator`, `source_class_mass_threshold`). That pair
+  bypasses `contract_hash` and is compared field by field; the list held only
+  the original seven fields, so a PE file class-cut on posterior-median masses
+  bound against a selection file cut on injected truth (or at another mass),
+  which the same pair in equal bases is refused for. A contract without these
+  keys (written before gwcat 389ff89) compares as `None`, so older reference
+  pairs bind as before. `z_max`, which gwcat also hashes when set, is compared
+  on every pair by the event-cut gate, as before.
+  `tests/test_public_loaders.py`.
+- **TinyNS 1.x with `tinyns_checkpoint_path_out` on a fresh run: the run
+  fingerprint is written beside the checkpoint.** `ds.infer` placed the
+  fingerprint of a fresh `InferenceTarget` run by TinyNS 0.x's rule (the
+  output path is used only on a resume), but TinyNS 1.x, the base pin, writes
+  the output path on a fresh run too. The checkpoint was written with no
+  fingerprint beside it (so its resume was refused), and the fingerprint went
+  into `tinyns_checkpoint_path`'s directory, replacing any other run's there.
+  With TinyNS 1.x installed, a fresh run now stamps the directory of the file
+  TinyNS writes (`tinyns_checkpoint_path_out`, else `tinyns_checkpoint_path`);
+  TinyNS 0.x keeps its rule. A run without `tinyns_checkpoint_path_out` is
+  unchanged, and no sampler result changes.
+  `tests/test_run_fingerprint_coverage.py`.
+- **A fresh TinyNS 1.x `InferenceTarget` run over an existing checkpoint is
+  refused before its fingerprint is written.** TinyNS 1.x already refused
+  such a run (`FileExistsError`), but inside the sampler call, after
+  `ds.infer` had replaced the `run_fingerprint.json` beside that checkpoint
+  with the new run's. The gate then refused the checkpoint's own resume
+  (naming the other run as its writer) and let the other configuration
+  resume it. The same `FileExistsError` is now raised before anything is
+  written. Nothing else changes: the refused runs were refused before, and
+  every accepted run is unchanged. A fresh dynesty run over an existing
+  checkpoint is unchanged (it still writes its fingerprint before dynesty's
+  first save); what it should do is left to the owner.
+  `tests/test_tinyns_v1_adapter.py`.
+- **The PE chi_eff fold is tested without gwcat.** Six tests import gwcat and
+  skipped in every CI job, among them the only test of the numbers of the PE
+  fold (`chi_eff_in_p_pe=False`: `p_pe` times the chi_eff prior); a sign error
+  in the fold passed every test CI ran. A new test replaces the prior with a
+  chi_eff-dependent stub and checks the folded weights, so the fold's
+  direction is tested in every environment; it fails on a sign-flipped or a
+  dropped fold. `tests/test_gw_store_contract.py`.
+- **The full-suite CI job installs the gwcat pin and fails when a
+  gwcat-gated test skips.** `phase8-regression.yml` installs the `[gwcat]`
+  extra's pin (`3ba1dbf`) with the other optional backends, so the six
+  gwcat-gated tests (the fold against gwcat's own prior, and the reading of
+  the detection cut from a 2.1 contract) run there, and the job fails on a
+  `SKIPPED ... gwcat` line; its other skips are unchanged.
+  `tests/test_packaging_contract.py` checks that the job's gwcat pin is the
+  extra's.
