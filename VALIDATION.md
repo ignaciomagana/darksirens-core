@@ -22,10 +22,18 @@ NumPy:       1.26.4
 SciPy:       1.12.0
 h5py:        3.12.1
 Astropy:     6.1.4 (validation/legacy probe dependency)
-TinyNS:      3f9e1b2537f32b59f17ee9ce68b2d725681a024c
+TinyNS:      3f9e1b2537f32b59f17ee9ce68b2d725681a024c (0.1.0; see below)
 backend:     CPU for parity gates
 x64:         enabled for scientific evaluation
 ```
+
+The base install now pins TinyNS 1.0.0
+(`a3c77c46ef1d3e248d5b4ba3a558221e0bb817bd`, tag `v1.0.0`), which
+`phase8-regression` and the wheel gate install; 0.1.0 is the TinyNS the
+reconstruction was accepted with. No parity gate runs a sampler (a stochastic
+posterior is never a parity check, see below), so the move changes no gate's
+reference. The `real-backends` workflow keeps TinyNS 0.2.3 for the 0.x
+branch of the TinyNS adapter (MIGRATION.md, "TinyNS 1.0.0").
 
 The package metadata freezes the core numerical runtime to this validated stack.
 Optional sampler/GP integrations remain separately declared.
@@ -278,7 +286,10 @@ What each gate now checks:
   branches are not covered by this probe.
 - The nested-preflight comparison is word for word except for a documented
   table (`LEGACY_REMEDY_MAP` in `tools/probe_nested_sampler_preflight.py`) that
-  maps the old command-line advice to the `infer` keywords.
+  maps the old command-line advice to the `infer` keywords. Since the probe
+  draws past its first 32 draws by default (MIGRATION.md, "Nested-sampler
+  preflight draws past 32 before refusing"), the candidate runs at the legacy
+  setting `max_draws == n_probe`; the probe without that setting fails it.
 - The fingerprint parity check in `phase6-inference-io.yml` allows exactly the
   schema change from 3 to 4 and the reworded schema-mismatch line; every other
   part of the probe output, including the plain-JSON digests, must match.
@@ -288,9 +299,10 @@ What each gate now checks:
   mass-ratio range, for the fiducial and a narrow taper; the registry golden
   file holds only parametric models and does not cover this change.
 
-Known gaps kept on purpose: `real-backends.yml` still pipes pytest into `tee`
-without `pipefail`, so a failing test there does not by itself fail that job; only the names of the package-root API are frozen, not their
-signatures; the example checks are smoke checks, not numerical anchors.
+Known gaps kept on purpose: only the names of the package-root API are
+frozen, not their signatures; the example checks are smoke checks, not
+numerical anchors. (`real-backends.yml` pipes pytest into `tee` under
+`set -o pipefail`, so a failing test there fails the job.)
 
 Local measurement on the final code tree of the stack (`519100d`, the head of
 #22), with the same optional backends as above: 759 passed, 1 skipped (the
@@ -418,6 +430,38 @@ With no pin, the lowered StableHLO of a field target (the consumer's own
 P12.4 target module and a field-style target, depth 0.3 and none, blocks
 single and 131072/32, likelihood and diagnostics) is byte-identical to the
 previous release's, each lowered in a fresh process.
+
+### Review fixes (2026-10-20)
+
+The twelve review-fix packages (MIGRATION.md, "Review fixes (2026-10-20)")
+were merged on `fix/review-2026-10-20` and measured there locally (CPU,
+`JAX_PLATFORMS=cpu`, the validated stack, the CI job environment), not by
+GitHub Actions:
+
+- **Full suite**, one pytest process per test file (the slowest file split
+  in two, every process under 9 minutes): 1970 tests, 1968 passed, 1 skipped
+  (the golden-regeneration guard), 1 expected failure, 0 failed. The expected
+  failure is the photometric null under the default pooled count ratio, a
+  known defect that the test measures (MIGRATION.md, "Completeness and the
+  selection budget"). The `slow` marker's 81 tests pass (`pytest -m slow`,
+  the slow-tests job; its two largest files run in chunks).
+- **CI parity probes.** Every workflow step that runs a `tools/` script, an
+  inline parity comparison or a lint was run against the frozen reference
+  (28 jobs): 28 pass. The samplers package changed three items on purpose:
+  NumPyro's chained-constraint error text, the lognormal NUTS site's bounded
+  transform, and the `conditional_upper` rejection-fallback warning. The
+  phase6q, phase6s and phase7c1 probes declare them (MIGRATION.md, "Samplers
+  and prior transforms"): each arm checks its declared form and reports the
+  reference's, so those gates compare everything else exactly. Run on
+  `main`'s source, the candidate arms of the three probes stop with the
+  declaration's error, so a gate still fails if the declared change goes
+  missing. The three jobs' focused test files pass (12, 4 and 11 tests).
+- **Against `main` (1022429).** The same probes on `main` pass 28 of 28, and
+  85 of their 88 output files are byte-identical to this tree's; the three
+  that differ are the field-mixture probe's two records (a new
+  `soft_guard_cap` key) and the nested-sampler startup check's remedy text.
+  The taper shoulder fix (MIGRATION.md, "Populations") changes no probe
+  output.
 
 ## Permanent firewall
 

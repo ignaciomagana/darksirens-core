@@ -41,7 +41,15 @@ PINNED_RUNTIME = (
     "scipy==1.12.0",
     "h5py==3.12.1",
 )
-TINYNS_COMMIT = "3f9e1b2537f32b59f17ee9ce68b2d725681a024c"
+# TinyNS 1.0.0 (tag v1.0.0). It was 3f9e1b2 (0.1.0) until the 1.x adapter
+# (tinyns_v1_adapter); phase8-regression.yml and phase8d-final-freeze.yml
+# install and check the same commit.
+TINYNS_COMMIT = "a3c77c46ef1d3e248d5b4ba3a558221e0bb817bd"
+# The first gwcat pin (3184bdb) predates ChiEffPrior.support, which the chi_eff
+# prior hook requires, so every load that needed the prior raised ImportError.
+# The release job installs the extra and calls the hook; this freezes the pin
+# that job validates.
+GWCAT_COMMIT = "3ba1dbf4116bb18f76c9103f79a914564d778182"
 OPTIONAL_BACKENDS = {
     "gp": "tinygp",
     "dynesty": "dynesty",
@@ -77,6 +85,17 @@ def test_package_version_matches_project_metadata():
     assert ds.__version__ == _project()["version"]
 
 
+def test_requires_python_refuses_interpreters_without_pinned_wheels():
+    from packaging.specifiers import SpecifierSet
+
+    # numpy==1.26.4 and scipy==1.12.0 have no CPython 3.13 wheels, so 3.13
+    # must be refused at resolution rather than fail in a source build.
+    supported = SpecifierSet(_project()["requires-python"])
+    assert "3.11.10" in supported and "3.12.7" in supported
+    assert "3.13.0" not in supported and "3.14.0" not in supported
+    assert "3.10.15" not in supported
+
+
 def test_runtime_dependencies_are_pinned():
     deps = [dep.replace(" ", "").lower() for dep in _project()["dependencies"]]
     for pin in PINNED_RUNTIME:
@@ -88,6 +107,22 @@ def test_runtime_dependencies_are_pinned():
         assert not any(dep.startswith(backend) for dep in deps), (backend, deps)
 
 
+def test_the_live_cov_remedy_names_the_tinyns_ci_validates():
+    # TinyNS 0.1.0 runs the isotropic presets only; the live-cov presets'
+    # refusal names the TinyNS 0.x the real-backends job installs and runs
+    # them against, so the remedy cannot go stale. The base pin
+    # (TINYNS_COMMIT, tinyns 1.0.0) has no presets; the full-suite
+    # regression job installs it.
+    from darksirens.inference.tinyns_config import TINYNS_LIVECOV_VALIDATED_COMMIT
+
+    workflow = (REPO_ROOT / ".github" / "workflows" / "real-backends.yml").read_text()
+    pins = re.findall(r"tinyns\.git@([0-9a-f]{40})", workflow)
+    assert pins == [TINYNS_LIVECOV_VALIDATED_COMMIT], pins
+    assert TINYNS_LIVECOV_VALIDATED_COMMIT != TINYNS_COMMIT
+    regression = (REPO_ROOT / ".github" / "workflows" / "phase8-regression.yml").read_text()
+    assert re.findall(r"tinyns\.git@([0-9a-f]{40})", regression) == [TINYNS_COMMIT]
+
+
 def test_optional_backends_stay_in_extras():
     extras = _project()["optional-dependencies"]
     for extra, backend in OPTIONAL_BACKENDS.items():
@@ -95,3 +130,21 @@ def test_optional_backends_stay_in_extras():
             extra,
             extras[extra],
         )
+
+
+def test_gwcat_extra_pins_a_gwcat_with_the_chi_eff_support_convention():
+    gwcat = [
+        req.replace(" ", "").lower()
+        for req in _project()["optional-dependencies"]["gwcat"]
+        if req.lower().startswith("gwcat")
+    ]
+    assert len(gwcat) == 1, gwcat
+    assert gwcat[0].endswith("@" + GWCAT_COMMIT), gwcat
+
+
+def test_release_job_calls_the_chi_eff_prior_hook_with_the_gwcat_extra():
+    # The pin check above only freezes a string; the release job is what
+    # proves the pinned gwcat satisfies the hook.
+    workflow = (REPO_ROOT / ".github" / "workflows" / "phase8d-final-freeze.yml").read_text()
+    assert "[gwcat]" in workflow
+    assert "chi_eff_prior_logprob" in workflow

@@ -7,16 +7,30 @@ InferenceTarget used by every sampler backend.
 
 from __future__ import annotations
 
+import functools
+from collections.abc import Mapping
 from typing import Any, NamedTuple, Protocol
 
+import jax
 import jax.numpy as jnp
+import numpy as np
 
 from darksirens.analysis import Analysis, ParameterPlan, SpectralRedshift
+from darksirens.cosmology.distances import threads_distance_table
 from darksirens.gw.types import GWEvent
+from darksirens.inference.run_fingerprint import (
+    canonical_semantic,
+    likelihood_options_semantic,
+    parameter_plan_semantic,
+)
 from darksirens.inference.target import InferenceTarget, combine_parameter_plans
-from darksirens.selection.gw import DEFAULT_MAX_LIKELIHOOD_VARIANCE
+from darksirens.selection.gw import (
+    DEFAULT_MAX_LIKELIHOOD_VARIANCE,
+    DEFAULT_SELECTION_MC_CORRECTION,
+    check_selection_mc_correction,
+)
 
-from .hierarchical import _ordinary_hierarchical_likelihood
+from .hierarchical import _ordinary_hierarchical_likelihood, _require_ndraw_covers_injections
 
 
 class RedshiftModel(Protocol):
@@ -64,6 +78,57 @@ def _parameter_spec(redshift_model) -> ParameterPlan:
     return plan
 
 
+def _jit_with_state_operands(fn, *, states):
+    """``jax.jit(fn)`` with the arrays of ``states`` as operands, not constants.
+
+    ``fn`` is traced as ``jax.jit`` traces it (``jax.make_jaxpr`` is that
+    trace), once per argument structure, shapes and trace context, with its
+    closure concrete, so every check a redshift model or core makes on the
+    host at trace time runs as before. The arrays the trace captured that
+    are leaves of ``states`` (of one or more dimensions) are then arguments
+    of the compiled program, placed once; every other constant stays one, so
+    the program is the jit's own with those inputs moved. As HLO constants
+    XLA constant-folds them at compile time: on lss's 405,746-galaxy catalog
+    state that compile peaked at 19.6 GiB.
+    """
+
+    from jax._src.config import trace_context  # jax is pinned (pyproject)
+
+    state_arrays = {
+        id(leaf): leaf for leaf in jax.tree_util.tree_leaves(states) if np.ndim(leaf) > 0
+    }
+    programs = {}
+
+    def call(*args, **kwargs):
+        leaves, tree = jax.tree_util.tree_flatten((args, kwargs))
+        key = (tree, tuple(map(jax.api_util.shaped_abstractify, leaves)), trace_context())
+        entry = programs.get(key)
+        if entry is None:
+            closed, out_shape = jax.make_jaxpr(fn, return_shape=True)(*args, **kwargs)
+            out_tree = jax.tree_util.tree_structure(out_shape)
+            consts = closed.consts
+            if any(isinstance(c, jax.core.Tracer) for c in consts):
+                # Values of an enclosing trace: evaluated in it, never cached.
+                return jax.tree_util.tree_unflatten(
+                    out_tree, jax.core.eval_jaxpr(closed.jaxpr, consts, *leaves)
+                )
+            hoist = tuple(state_arrays.get(id(c)) is c for c in consts)
+            with jax.ensure_compile_time_eval():  # concrete under an enclosing trace too
+                operands = tuple(jnp.asarray(c) for c, h in zip(consts, hoist) if h)
+            kept = tuple(None if h else c for c, h in zip(consts, hoist))
+
+            def program(operands, leaves, jaxpr=closed.jaxpr):
+                values = iter(operands)
+                filled = [next(values) if h else c for c, h in zip(kept, hoist)]
+                return jax.core.eval_jaxpr(jaxpr, filled, *leaves)
+
+            entry = programs[key] = (jax.jit(program), operands, out_tree)
+        run, operands, out_tree = entry
+        return jax.tree_util.tree_unflatten(out_tree, run(operands, leaves))
+
+    return call
+
+
 def host_density_log_likelihood(
     cosmology,
     pop_params,
@@ -88,6 +153,7 @@ def host_density_log_likelihood(
     pe_event_block: int | None = None,
     selection_neff_soft_guard: bool = False,
     max_likelihood_variance: float = DEFAULT_MAX_LIKELIHOOD_VARIANCE,
+    selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION,
     return_diagnostics: bool = False,
 ):
     """Evaluate an external redshift model with the frozen ordinary reducer.
@@ -141,6 +207,7 @@ def host_density_log_likelihood(
         pe_event_block=pe_event_block,
         selection_neff_soft_guard=selection_neff_soft_guard,
         max_likelihood_variance=max_likelihood_variance,
+        selection_mc_correction=selection_mc_correction,
         return_diagnostics=return_diagnostics,
         angular_model=angular_model,
         angular_params=angular_params,
@@ -186,12 +253,35 @@ def make_host_density_target(
     pe_event_block: int | None = None,
     selection_neff_soft_guard: bool = False,
     max_likelihood_variance: float = DEFAULT_MAX_LIKELIHOOD_VARIANCE,
+    selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION,
+    identity=None,
+    provenance=None,
 ) -> InferenceTarget:
     """Build a sampler target from a catalog-free core analysis plus an extension.
 
     The supplied GWEvent objects must already carry pixel ids in the external
     model's state frame. Core decodes only its accepted cosmology/population/
-    angular block and treats all extension state as opaque.
+    angular block and treats all extension state as opaque. The target
+    declares the base analysis's ``log_prior_volume_fraction`` (its angular
+    model's and a partially fixed population pair's), so its ``ds.infer``
+    result carries ``logZ_corrected`` as an ordinary one does.
+
+    The target's likelihood is one ``jax.jit``, built here and reused by every
+    call, over the coordinate, the GW samples and the distance table. The
+    opaque states are closed over, and concrete when it is traced; their
+    arrays are operands of the compiled program, not constants
+    (:func:`_jit_with_state_operands`). ``redshift_model``'s methods
+    are therefore traced, as they already were under ``sel_batch_size`` or
+    ``pe_event_block``. Evaluated eagerly, every call re-traced the
+    likelihood, and with either option re-compiled its scans.
+
+    The run fingerprint of the target (``ds.infer`` with a checkpoint)
+    records the base analysis's own plan semantic (fixed values included),
+    its population and angular models, ``n_events``, ``nsamp`` and
+    ``n_draw``, the non-default likelihood options and, under
+    ``"companion"``, ``provenance`` (a mapping, or a zero-argument callable
+    returning one): the redshift model and the opaque states are the
+    companion's to describe there. ``identity`` is the target's, as given.
     """
 
     if not isinstance(base_analysis, Analysis):
@@ -200,6 +290,10 @@ def make_host_density_target(
         raise ValueError("base_analysis must be catalog-free SpectralRedshift")
     if not isinstance(gw_pe, GWEvent) or not isinstance(gw_selection, GWEvent):
         raise TypeError("gw_pe and gw_selection must be darksirens.gw.GWEvent objects")
+    selection_mc_correction = check_selection_mc_correction(selection_mc_correction)
+    # The target's jit traces the injections, where the reducer cannot count
+    # them; they are concrete here.
+    _require_ndraw_covers_injections(gw_selection, n_draw)
 
     extension_plan = _parameter_spec(redshift_model)
     combined_plan = combine_parameter_plans(
@@ -207,24 +301,29 @@ def make_host_density_target(
         extension_plan,
     )
     n_base = len(base_analysis.parameters.labels)
+    pop = base_analysis.population
+    if isinstance(provenance, Mapping):
+        # Fail at construction, not at the first checkpoint.
+        canonical_semantic(provenance, "make_host_density_target(provenance=...)")
+    elif provenance is not None and not callable(provenance):
+        raise TypeError(
+            "provenance must be a mapping or a zero-argument callable returning one"
+        )
 
-    def log_likelihood(theta):
-        theta = jnp.asarray(theta)
-        if theta.ndim != 1 or int(theta.shape[0]) != len(combined_plan.labels):
-            raise ValueError(
-                f"theta must have shape ({len(combined_plan.labels)},), got "
-                f"{tuple(theta.shape)}"
-            )
+    from darksirens.runtime_binding import _decode_theta
 
-        from darksirens.runtime_binding import _decode_theta
-
+    @threads_distance_table(
+        jit=functools.partial(
+            _jit_with_state_operands, states=(pe_state, selection_state, auxiliary_state)
+        )
+    )
+    def evaluate(theta, gw_pe, gw_selection, distance_table=None):
         cosmology, population, _catalog, angular = _decode_theta(
             base_analysis,
             theta[:n_base],
             z_depth=None,
         )
         redshift_params = theta[n_base:]
-        pop = base_analysis.population
         return host_density_log_likelihood(
             cosmology,
             population,
@@ -248,11 +347,55 @@ def make_host_density_target(
             pe_event_block=pe_event_block,
             selection_neff_soft_guard=selection_neff_soft_guard,
             max_likelihood_variance=max_likelihood_variance,
+            selection_mc_correction=selection_mc_correction,
             return_diagnostics=False,
         )
 
-    return InferenceTarget(log_likelihood=log_likelihood, parameters=combined_plan)
+    def log_likelihood(theta):
+        theta = jnp.asarray(theta)
+        if theta.ndim != 1 or int(theta.shape[0]) != len(combined_plan.labels):
+            raise ValueError(
+                f"theta must have shape ({len(combined_plan.labels)},), got "
+                f"{tuple(theta.shape)}"
+            )
+        return evaluate(theta, gw_pe, gw_selection)
 
+    def target_provenance():
+        block = {
+            "analysis_parameters": parameter_plan_semantic(base_analysis.parameters),
+            "population": {
+                "model": str(pop.model_name),
+                "shared_beta": bool(pop.shared_beta),
+                "shared_spin": bool(pop.shared_spin),
+                "shared_gamma": bool(pop.shared_gamma),
+            },
+            "angular_model": str(base_analysis.angular_model),
+            "samples": {
+                "n_events": int(n_events),
+                "nsamp": int(nsamp),
+                "n_draw": float(n_draw),
+            },
+            "likelihood_options": likelihood_options_semantic({
+                "selection_neff_soft_guard": selection_neff_soft_guard,
+                "max_likelihood_variance": max_likelihood_variance,
+                "selection_mc_correction": selection_mc_correction,
+            }),
+        }
+        if provenance is not None:
+            block["companion"] = provenance() if callable(provenance) else provenance
+        return block
+
+    from darksirens.inference.public import _log_prior_volume_fraction
+
+    # ds.infer records the prior-box offset (the angular model's and a
+    # partially fixed joint prior pair's) beside the raw logZ.
+    return InferenceTarget(
+        log_likelihood=log_likelihood,
+        parameters=combined_plan,
+        identity=identity,
+        provenance=target_provenance,
+        log_prior_volume_fraction=_log_prior_volume_fraction(base_analysis),
+    )
 
 __all__ = [
     "HostDensityLikelihoodDiagnostics",

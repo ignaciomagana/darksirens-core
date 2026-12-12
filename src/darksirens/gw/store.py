@@ -25,6 +25,9 @@ SKY_RANGES: dict[str, RangeSpec] = {
     "ra": RangeSpec(0.0, 2.0 * np.pi, hi_open=True),
     "dec": RangeSpec(-np.pi / 2.0, np.pi / 2.0),
 }
+#: The sky-position datasets. A PE store always carries both; a selection
+#: store carries both or neither (:func:`skyless_variant`).
+SKY_DATASETS = tuple(SKY_RANGES)
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,8 @@ class StoreContract:
     nonnegative: tuple[str, ...] = ()
     ranges: Mapping[str, RangeSpec] = field(default_factory=dict)
     ordered_masses: tuple[tuple[str, str], ...] = ()
+    #: Whether the store carries sky positions (``ra``, ``dec``).
+    sky: bool = True
 
 
 _PE_CONTRACT = StoreContract(
@@ -111,6 +116,37 @@ def _component_variant(base: StoreContract) -> StoreContract:
         nonnegative=base.nonnegative,
         ranges={**base.ranges, **_COMPONENT_RANGES},
         ordered_masses=base.ordered_masses,
+        sky=base.sky,
+    )
+
+
+def skyless_variant(base: StoreContract) -> StoreContract:
+    """``base`` for a selection store that carries no sky positions.
+
+    LVK publishes some injection campaigns without sky positions (the O1 and
+    O2 rows of its cumulative O1-O4 mixture), and gwcat then exports neither
+    ``ra`` nor ``dec``. Every other dataset, attribute and check of ``base``
+    stays. ``sky_position_available`` is not a problem for such a store: it
+    has no placeholder positions to misuse. An analysis that reads injection
+    positions refuses the store when it binds
+    (:func:`darksirens.gw.samples.require_selection_sky`).
+    """
+    if base.kind != "selection":
+        raise ValueError(f"only a selection store may lack sky positions, not a {base.kind!r} store")
+
+    def keep(names):
+        return tuple(name for name in names if name not in SKY_DATASETS)
+
+    return StoreContract(
+        kind=base.kind,
+        datasets=keep(base.datasets),
+        attrs=base.attrs,
+        finite=keep(base.finite),
+        positive=keep(base.positive),
+        nonnegative=keep(base.nonnegative),
+        ranges={name: spec for name, spec in base.ranges.items() if name not in SKY_DATASETS},
+        ordered_masses=base.ordered_masses,
+        sky=False,
     )
 
 
@@ -307,6 +343,18 @@ def event_block_problems(
     sample-major reading (event ``i`` is rows ``i, i + nobs, ...``) does
     separate them beyond chance, and a warning otherwise (a store of
     near-identical events is legitimate).
+
+    Order inside an event carries no meaning, but it moves the sample-major
+    reading: in a store of alike events each sorted (say by ``dL``), reading
+    ``i, i + nobs, ...`` picks the same ranks out of every event and separates
+    beyond chance. The sample-major reading is therefore an error only when it
+    separates the blocks ``EVENT_BLOCK_MIN_RATIO`` times more than the same
+    column sorted inside every declared block does (and at least that ratio);
+    a column whose declared blocks repeat one event row for row fits both
+    readings and is not judged. Sorting is a reference point, not a bound: a
+    contrived order inside each event can still be refused, and when ``nobs``
+    shares large factors with ``nsamp`` real interleaving of weakly separated
+    events only warns.
     """
     if nobs < 2 or nsamp < 2:
         return [], []
@@ -328,10 +376,21 @@ def event_block_problems(
         f"interchangeable rows: {found})"
     )
     for name in ratios:
-        strided = np.asarray(columns[name]).reshape(nsamp, nobs).T
+        values = np.asarray(columns[name], dtype=np.float64)
+        blocks = values.reshape(nobs, nsamp)
+        if np.array_equal(blocks, np.broadcast_to(blocks[:1], blocks.shape)):
+            continue
+        strided = values.reshape(nsamp, nobs).T
         ratio = _block_separation(strided, nobs, nsamp)
         chance = float(f_distribution.sf(ratio, nobs - 1, nobs * (nsamp - 1)))
-        if ratio >= EVENT_BLOCK_MIN_RATIO and chance < EVENT_BLOCK_MAX_CHANCE:
+        if ratio < EVENT_BLOCK_MIN_RATIO or chance >= EVENT_BLOCK_MAX_CHANCE:
+            continue
+        # The strided signal that sorting inside each event makes: the common
+        # order the rule exempts, not the largest an order inside an event can
+        # make (one that puts the top ranks at rows 0 mod nobs separates more).
+        ranked = np.sort(blocks, axis=1).reshape(nsamp, nobs).T
+        by_order = _block_separation(ranked, nobs, nsamp)
+        if ratio >= EVENT_BLOCK_MIN_RATIO * max(by_order, 1.0):
             return [
                 f"{summary}, while reading event i as rows i, i + nobs, ... does "
                 f"({name}: {ratio:.3g}); the samples are interleaved across events, "
@@ -392,7 +451,7 @@ def quality_problems(f: Any, contract: StoreContract) -> list[str]:
             problems.append(
                 f"dataset {secondary!r} exceeds {primary!r} in {n_bad} row(s) (largest q = {worst:.6g} > 1); the pairing models normalise p(q|m1) over q <= 1"
             )
-    sky_problem = sky_availability_problem(f.attrs)
+    sky_problem = sky_availability_problem(f.attrs) if contract.sky else None
     if sky_problem is not None:
         problems.append(sky_problem)
     return problems
