@@ -2887,3 +2887,10 @@ coverage.
   checkpoint is unchanged (it still writes its fingerprint before dynesty's
   first save); what it should do is left to the owner.
   `tests/test_tinyns_v1_adapter.py`.
+- **The PE chi_eff fold is tested without gwcat.** Six tests import gwcat and
+  skipped in every CI job, among them the only test of the numbers of the PE
+  fold (`chi_eff_in_p_pe=False`: `p_pe` times the chi_eff prior); a sign error
+  in the fold passed every test CI ran. A new test replaces the prior with a
+  chi_eff-dependent stub and checks the folded weights, so the fold's
+  direction is tested in every environment; it fails on a sign-flipped or a
+  dropped fold. `tests/test_gw_store_contract.py`.

@@ -295,6 +295,22 @@ def _write_unfolded_pe(path, chieff=None, p_pe=None, **attrs):
     return path
 
 
+def test_declared_unfolded_pe_chieff_density_is_folded_in(tmp_path, monkeypatch):
+    # The PE fold multiplies p_pe by the chi_eff prior; this runs without
+    # gwcat, so the fold's direction is checked in every environment. The stub
+    # must depend on chi_eff: a constant cancels in the per-event normalisation.
+    monkeypatch.setattr(
+        gw_samples,
+        "chi_eff_prior_logprob",
+        lambda chieff, m1src, m2src, amax=0.99: np.log1p(np.abs(np.asarray(chieff))),
+    )
+    store = load_gw_store(_write_unfolded_pe(tmp_path / "pe_fold_stub.h5"))
+    w = (PE["p_pe"] * (1.0 + np.abs(PE["chieff"]))).reshape(NOBS, NSAMP)
+    np.testing.assert_allclose(
+        store.prior_wt, (w / w.sum(axis=1, keepdims=True)).ravel(), rtol=1e-14, atol=0
+    )
+
+
 def test_selection_fold_refuses_an_injection_beyond_amax(tmp_path):
     pytest.importorskip("gwcat.spin")
     # At m1 = 50, m2 = 25 gwcat's unmasked grid returns 2.7e-12 here, not zero.
