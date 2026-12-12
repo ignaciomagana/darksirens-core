@@ -232,12 +232,66 @@ def test_contract_gate_refuses_a_cut_the_hash_leaves_out():
             {"far_threshold": 2.0, "significance_type": "far"},
             r"FAR: PE far_max=1.0 vs selection far_threshold=2.0",
         ),
+        # gwcat's select(far_max=1, snr_min=10): FAR < 1 AND posterior-median
+        # SNR > 10, against an injection mask FAR < 1 OR injected SNR > 10.
+        # gwcat's PE writers record the select() call in 'selection_spec'.
+        (
+            {"selection_spec": "{}", "far_max": 1.0, "snr_min": 10.0},
+            {
+                "far_threshold": 1.0,
+                "significance_snr_threshold": 10.0,
+                "significance_type": "far_or_snr",
+            },
+            r"PE snr_min=10\.0 is gwcat's posterior-median SNR cut ANDed with far_max=1\.0",
+        ),
+        (
+            {"selection_spec": "{}", "snr_min": 8.0},
+            {"significance_snr_threshold": 8.0, "significance_type": "snr"},
+            r"PE snr_min=8\.0 is gwcat's posterior-median SNR cut, which",
+        ),
+        # A FAR-cut event list that kept events never tested against the cut.
+        (
+            {"far_max": 1.0, "allow_missing_far": True, "n_events_missing_far": 3},
+            {"far_threshold": 1.0, "significance_type": "far"},
+            r"PE far_max=1\.0 was applied but allow_missing_far=True kept 3 event\(s\)",
+        ),
     ]
     for pe_attrs, sel_attrs, match in cases:
         with pytest.raises(RuntimeError, match=match):
             require_matching_contract(
                 _store("pe.h5", same | pe_attrs), _store("sel.h5", same | sel_attrs)
             )
+
+
+def test_contract_gate_keeps_the_lvk_or_cut_and_far_cuts_with_every_far_known():
+    from darksirens.gw.samples import require_matching_contract
+
+    lvk_or_mask = {"far_threshold": 1.0, "significance_snr_threshold": 10.0}
+    far_mask = {"far_threshold": 1.0, "significance_type": "far"}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        # A store that states the LVK cumulative rule (FAR < 1 OR SNR > 10) and
+        # carries no gwcat selection_spec (darksirens-lensing public_inputs).
+        require_matching_contract(
+            _store("pe.h5", {"far_max": 1.0, "snr_min": 10.0}), _store("sel.h5", lvk_or_mask)
+        )
+        # allow_missing_far with no event missing its FAR, or with no FAR cut.
+        require_matching_contract(
+            _store("pe.h5", {"far_max": 1.0, "allow_missing_far": True, "n_events_missing_far": 0}),
+            _store("sel.h5", far_mask),
+        )
+        require_matching_contract(
+            _store("pe.h5", {"selection_spec": "{}", "far_max": 1.0, "allow_missing_far": False,
+                             "n_events_missing_far": 3}),
+            _store("sel.h5", far_mask),
+        )
+    # A name-whitelisted gwcat event list keeps its one-sided warning only.
+    with pytest.warns(RuntimeWarning, match=r"stated on one side only"):
+        require_matching_contract(
+            _store("pe.h5", {"selection_spec": "{}", "far_max": NAN, "snr_min": NAN,
+                             "allow_missing_far": True, "n_events_missing_far": 2}),
+            _store("sel.h5", far_mask),
+        )
 
 
 def test_contract_gate_reads_the_cut_from_the_2_1_contract():

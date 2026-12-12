@@ -896,7 +896,12 @@ def _require_matching_event_cut(events: GWStore, injections: SelectionStore) -> 
     Two stated values that differ are refused; a value stated on one side only
     warns, since a name-selected event list can match an injection cut exactly
     without saying so. The rules follow gwcat's pair validator, plus the
-    detection statistic itself when both sides state one.
+    detection statistic itself when both sides state one. As in gwcat's
+    validator, two PE-side cuts are refused whatever the selection file
+    states: a ``snr_min`` from gwcat's ``select()`` (a posterior-median SNR
+    cut, recognised by gwcat's ``selection_spec`` attr; a store without it
+    states the LVK "FAR or SNR" rule) and a ``far_max`` cut that kept events
+    with unknown FAR (``allow_missing_far`` with ``n_events_missing_far > 0``).
     """
     pe_contract = _store_contract(events)
     sel_contract = _store_contract(injections)
@@ -930,6 +935,28 @@ def _require_matching_event_cut(events: GWStore, injections: SelectionStore) -> 
             (mismatch if pe_has_zmax and sel_has_zmax else one_sided).append(where)
         else:
             mismatch.append(where)
+    # gwcat's select(snr_min=...) cuts the POSTERIOR-MEDIAN SNR, ANDed with any
+    # far_max; no injection mask reproduces it (gwcat review 2026-10-20, Medium 28).
+    # gwcat's PE writers record that select() call in 'selection_spec'; a store
+    # without it (darksirens-lensing public_inputs) states the LVK OR cut instead.
+    if np.isfinite(pe_snr) and "selection_spec" in events.attrs:
+        mismatch.append(
+            f"PE snr_min={pe_snr} is gwcat's posterior-median SNR cut"
+            + ("" if np.isnan(pe_far) else f" ANDed with far_max={pe_far}")
+            + ", which no injection detection mask reproduces (select the events by "
+            "FAR or by name)"
+        )
+    # A FAR-cut event list that kept events never tested against the cut
+    # (gwcat's pair validator refuses it too).
+    if np.isfinite(pe_far) and bool(
+        np.asarray(events.attrs.get("allow_missing_far", False)).ravel()[0]
+    ):
+        n_missing = _attr_number(events.attrs.get("n_events_missing_far"))
+        if np.isfinite(n_missing) and n_missing > 0:
+            mismatch.append(
+                f"PE far_max={pe_far} was applied but allow_missing_far=True kept "
+                f"{int(n_missing)} event(s) whose FAR is unknown"
+            )
     if mismatch:
         raise RuntimeError(
             f"PE file {events.path!r} and selection file {injections.path!r} select "

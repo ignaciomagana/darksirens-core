@@ -2838,3 +2838,17 @@ coverage.
   before, and an accepted store loads the same values bit for bit. The
   production PE stores (unique names, one per block,
   `homogeneous_sample_sets=True`) pass. `tests/test_gw_store_contract.py`.
+- **The pair gate refuses two PE-side event cuts that gwcat's own pair
+  validator refuses** (`require_matching_contract`, at bind). (1) A
+  `snr_min` written by gwcat's `select()`, which cuts the posterior-median
+  SNR, ANDed with any `far_max`: no injection detection mask reproduces it.
+  On a hashless 1.0/2.0 pair core inferred the PE statistic `far_or_snr`
+  from `far_max` plus `snr_min`, so it bound against the OR mask on the
+  injected SNR and mu came out too large. Such a store is recognised by the
+  `selection_spec` attr both gwcat PE writers stamp; a store without it
+  (darksirens-lensing's `public_inputs`, whose `snr_min` is the OR leg of the
+  LVK "FAR < 1 or SNR > 10" rule) is compared as before. (2) A `far_max` cut
+  that kept events with unknown FAR (`allow_missing_far=True` with
+  `n_events_missing_far > 0`), in any format. The production pairs (name
+  whitelist, no `far_max` or `snr_min`) bind as before, with the same
+  one-sided warning. `tests/test_public_loaders.py`.
