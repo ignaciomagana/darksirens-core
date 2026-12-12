@@ -380,6 +380,39 @@ def test_reference_pair_passes_the_contract_gate_with_one_ceiling():
         require_matching_contract(pe, sel)
 
 
+def test_reference_pair_compares_the_class_cut_fields_gwcat_hashes_when_set():
+    from darksirens.gw.samples import require_matching_contract
+
+    # gwcat hashes which quantity the class cut was applied to, and at what
+    # mass, once a side carries a class filter; the reference pair bypasses
+    # the hash, so these must be compared directly, as the hash would.
+    bbh = {"source_class": "BBH", "source_class_mass_threshold": 3.0}
+    cases = [
+        (
+            bbh | {"source_class_cut_estimator": "posterior_median_mass"},
+            bbh | {"source_class_cut_estimator": "injected_truth"},
+            r"source_class_cut_estimator: PE='posterior_median_mass' vs selection='injected_truth'",
+        ),
+        (
+            bbh | {"source_class_cut_estimator": "injected_truth"},
+            bbh | {"source_class_cut_estimator": "injected_truth",
+                   "source_class_mass_threshold": 2.5},
+            r"source_class_mass_threshold: PE=3\.0 vs selection=2\.5",
+        ),
+    ]
+    for pe_extra, sel_extra, match in cases:
+        pe, sel = _reference_pair(pe_extra=pe_extra, sel_extra=sel_extra)
+        with pytest.raises(RuntimeError, match=match):
+            require_matching_contract(pe, sel)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        # The same class cut on both sides, and two unfiltered sides stating None.
+        same = bbh | {"source_class_cut_estimator": "injected_truth"}
+        require_matching_contract(*_reference_pair(pe_extra=same, sel_extra=same))
+        unfiltered = {"source_class_cut_estimator": None, "source_class_mass_threshold": None}
+        require_matching_contract(*_reference_pair(pe_extra=unfiltered, sel_extra=unfiltered))
+
+
 def test_reference_pair_must_share_the_spin_ceiling():
     from darksirens.gw.samples import require_matching_contract
 

@@ -688,7 +688,7 @@ _COSMO_OM0_TOL = 0.05
 
 
 #: The declarations gwcat's 2.1 ``contract_hash`` digests
-#: (``gwcat.export.contract.PAIRING_FIELDS``).
+#: (``gwcat.export.contract.PAIRING_FIELDS``) and every 2.1 contract states.
 _PAIRING_FIELDS = (
     "parameter_space",
     "fit_columns",
@@ -697,6 +697,16 @@ _PAIRING_FIELDS = (
     "spin_density_exact",
     "sky_prior_in_density",
     "source_class",
+)
+#: The class-cut declarations gwcat's ``contract_hash`` digests only when they
+#: are set (gwcat ``_PAIRING_FIELDS_WHEN_SET``, added after 2.1 shipped): which
+#: quantity the class cut was applied to, and at what mass. A contract written
+#: earlier does not carry them, which compares as ``None``. gwcat also digests
+#: ``z_max`` when set; core compares it on every pair in
+#: ``_require_matching_event_cut``.
+_PAIRING_FIELDS_WHEN_SET = (
+    "source_class_cut_estimator",
+    "source_class_mass_threshold",
 )
 #: The one unequal (PE, selection) spin-basis pair gwcat's basis rules accept:
 #: a chi_eff PE file and a selection file reweighted to the reference spin
@@ -772,7 +782,11 @@ def _require_matching_hash(events: GWStore, injections: SelectionStore) -> None:
         (pe_contract.get("parameter_space"), sel_contract.get("parameter_space"))
         == _REFERENCE_SPACES
         and all(k in pe_contract and k in sel_contract for k in _PAIRING_FIELDS)
-        and not [k for k in differing if k in _PAIRING_FIELDS and k not in _REFERENCE_FIELDS]
+        and not [
+            k
+            for k in differing
+            if k in _PAIRING_FIELDS + _PAIRING_FIELDS_WHEN_SET and k not in _REFERENCE_FIELDS
+        ]
         and _same_but_reference_spins(
             pe_contract["advisory_columns"], sel_contract["advisory_columns"]
         )

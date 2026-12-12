@@ -2852,3 +2852,14 @@ coverage.
   `n_events_missing_far > 0`), in any format. The production pairs (name
   whitelist, no `far_max` or `snr_min`) bind as before, with the same
   one-sided warning. `tests/test_public_loaders.py`.
+- **A 2.1 (chieff PE, chieff_reference selection) pair now compares the two
+  class-cut fields gwcat added to its hash after 2.1 shipped**
+  (`source_class_cut_estimator`, `source_class_mass_threshold`). That pair
+  bypasses `contract_hash` and is compared field by field; the list held only
+  the original seven fields, so a PE file class-cut on posterior-median masses
+  bound against a selection file cut on injected truth (or at another mass),
+  which the same pair in equal bases is refused for. A contract without these
+  keys (written before gwcat 389ff89) compares as `None`, so older reference
+  pairs bind as before. `z_max`, which gwcat also hashes when set, is compared
+  on every pair by the event-cut gate, as before.
+  `tests/test_public_loaders.py`.
