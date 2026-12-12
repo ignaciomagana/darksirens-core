@@ -2894,3 +2894,11 @@ coverage.
   chi_eff-dependent stub and checks the folded weights, so the fold's
   direction is tested in every environment; it fails on a sign-flipped or a
   dropped fold. `tests/test_gw_store_contract.py`.
+- **The full-suite CI job installs the gwcat pin and fails when a
+  gwcat-gated test skips.** `phase8-regression.yml` installs the `[gwcat]`
+  extra's pin (`3ba1dbf`) with the other optional backends, so the six
+  gwcat-gated tests (the fold against gwcat's own prior, and the reading of
+  the detection cut from a 2.1 contract) run there, and the job fails on a
+  `SKIPPED ... gwcat` line; its other skips are unchanged.
+  `tests/test_packaging_contract.py` checks that the job's gwcat pin is the
+  extra's.

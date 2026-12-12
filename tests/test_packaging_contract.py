@@ -48,7 +48,8 @@ TINYNS_COMMIT = "a3c77c46ef1d3e248d5b4ba3a558221e0bb817bd"
 # The first gwcat pin (3184bdb) predates ChiEffPrior.support, which the chi_eff
 # prior hook requires, so every load that needed the prior raised ImportError.
 # The release job installs the extra and calls the hook; this freezes the pin
-# that job validates.
+# that job validates. phase8-regression.yml installs the same commit, so the
+# gwcat-gated tests run in the full suite.
 GWCAT_COMMIT = "3ba1dbf4116bb18f76c9103f79a914564d778182"
 OPTIONAL_BACKENDS = {
     "gp": "tinygp",
@@ -148,3 +149,13 @@ def test_release_job_calls_the_chi_eff_prior_hook_with_the_gwcat_extra():
     workflow = (REPO_ROOT / ".github" / "workflows" / "phase8d-final-freeze.yml").read_text()
     assert "[gwcat]" in workflow
     assert "chi_eff_prior_logprob" in workflow
+
+
+def test_full_suite_job_runs_the_gwcat_gated_tests():
+    # Six tests import gwcat (the PE chi_eff fold against gwcat's prior among
+    # them) and skip without it. The full-suite job installs the extra's pin
+    # and fails when one of them skips.
+    workflow = (REPO_ROOT / ".github" / "workflows" / "phase8-regression.yml").read_text()
+    assert re.findall(r"gwcat\.git@([0-9a-f]{40})", workflow) == [GWCAT_COMMIT]
+    assert 'grep -q "SKIPPED.*gwcat" /tmp/regression.log' in workflow
+    assert "set -o pipefail" in workflow
