@@ -403,6 +403,21 @@ def _directory(path):
     return os.path.dirname(os.path.abspath(os.fspath(path)))
 
 
+def _tinyns_is_v1():
+    """Whether the installed TinyNS is 1.x (``run_tinyns``'s own dispatch rule).
+
+    ``False`` when TinyNS is not installed: the run then fails at the sampler,
+    and the 0.x path rule is kept.
+    """
+    try:
+        import tinyns
+    except ImportError:
+        return False
+    from darksirens.inference.tinyns_v1_adapter import is_tinyns_v1
+
+    return is_tinyns_v1(tinyns)
+
+
 def _checkpoint_dirs(sampler, opts):
     """Directories of the checkpoints this run writes, and of the one it resumes.
 
@@ -412,6 +427,9 @@ def _checkpoint_dirs(sampler, opts):
     ``tinyns_resume_from`` and ``tinyns_checkpoint_path_out`` take
     precedence over those, and a resume without an explicit output path
     rewrites the checkpoint it resumes (or the configured checkpoint path).
+    TinyNS 0.x writes ``tinyns_checkpoint_path_out`` only on a resume; TinyNS
+    1.x writes it on a fresh run too (``tinyns_v1_adapter.v1_checkpoint_path``:
+    out, else path, else resume).
     Returns ``((), None)`` when the run neither writes nor resumes one.
     """
     if sampler not in _CHECKPOINTING_SAMPLERS:
@@ -429,6 +447,8 @@ def _checkpoint_dirs(sampler, opts):
         out = getattr(opts, "tinyns_checkpoint_path_out", None)
         if resume:
             writes.append(out or path or resume)
+        elif out and _tinyns_is_v1():
+            writes.append(out)
         else:
             writes.append(path)
     write_dirs = tuple(_directory(item) for item in writes if item)

@@ -522,6 +522,55 @@ def test_tinyns_checkpoint_locations(tmp_path):
     assert _checkpoint_dirs("numpyro", opts) == ((), None)
 
 
+@pytest.mark.parametrize("v1", [True, False])
+def test_tinyns_fresh_run_stamps_where_the_installed_tinyns_writes(tmp_path, monkeypatch, v1):
+    from darksirens.inference import public
+    from darksirens.inference.checkpointing import plan_from_opts
+    from darksirens.inference.tinyns_v1_adapter import v1_checkpoint_path
+
+    monkeypatch.setattr(public, "_tinyns_is_v1", lambda: v1, raising=False)
+    a, b, c = (str(tmp_path / name / "ck.npz") for name in "abc")
+    combos = [
+        {"tinyns_checkpoint_path": a},
+        {"tinyns_checkpoint_path": a, "tinyns_checkpoint_path_out": c},
+        {"tinyns_checkpoint_path_out": c},
+        {"checkpoint_interval_seconds": 5.0, "checkpoint_file_resolved": a,
+         "tinyns_checkpoint_path_out": c},
+        {"tinyns_resume_from": b},
+        {"tinyns_resume_from": b, "tinyns_checkpoint_path_out": b},
+    ]
+    for options in combos:
+        opts = _sampler_namespace("tinyns", options)
+        write_dirs, _ = _checkpoint_dirs("tinyns", opts)
+        if v1:
+            # TinyNS 1.x writes one file, out or path or resume, fresh or resumed.
+            target, _ = v1_checkpoint_path(opts, plan_from_opts(opts, "tinyns"))
+            assert write_dirs == (os.path.dirname(target),), options
+    # TinyNS 0.x writes tinyns_checkpoint_path_out only on a resume.
+    opts = _sampler_namespace(
+        "tinyns", {"tinyns_checkpoint_path": a, "tinyns_checkpoint_path_out": c}
+    )
+    expected = c if v1 else a
+    assert _checkpoint_dirs("tinyns", opts) == ((os.path.dirname(expected),), None)
+
+
+def test_tinyns_1x_fresh_run_with_an_output_path_leaves_the_other_fingerprint_alone(
+    tmp_path, monkeypatch, fake_sampler
+):
+    from darksirens.inference import public
+
+    monkeypatch.setattr(public, "_tinyns_is_v1", lambda: True, raising=False)
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    other = fingerprint_from_semantic({"another": "run"})
+    save_run_fingerprint(str(first), other)
+    out = infer(_target(), sampler="tinyns", tinyns_checkpoint_path=str(first / "ck.npz"),
+                tinyns_checkpoint_path_out=str(second / "ck.npz"))
+    assert _stored(second)["digest"] == out["run_fingerprint_digest"]
+    assert _stored(first)["digest"] == other["digest"]
+
+
 def test_tinyns_resume_into_a_new_directory_carries_the_fingerprint(tmp_path, fake_sampler):
     first, second = tmp_path / "first", tmp_path / "second"
     first.mkdir()

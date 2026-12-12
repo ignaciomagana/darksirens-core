@@ -2863,3 +2863,15 @@ coverage.
   pairs bind as before. `z_max`, which gwcat also hashes when set, is compared
   on every pair by the event-cut gate, as before.
   `tests/test_public_loaders.py`.
+- **TinyNS 1.x with `tinyns_checkpoint_path_out` on a fresh run: the run
+  fingerprint is written beside the checkpoint.** `ds.infer` placed the
+  fingerprint of a fresh `InferenceTarget` run by TinyNS 0.x's rule (the
+  output path is used only on a resume), but TinyNS 1.x, the base pin, writes
+  the output path on a fresh run too. The checkpoint was written with no
+  fingerprint beside it (so its resume was refused), and the fingerprint went
+  into `tinyns_checkpoint_path`'s directory, replacing any other run's there.
+  With TinyNS 1.x installed, a fresh run now stamps the directory of the file
+  TinyNS writes (`tinyns_checkpoint_path_out`, else `tinyns_checkpoint_path`);
+  TinyNS 0.x keeps its rule. A run without `tinyns_checkpoint_path_out` is
+  unchanged, and no sampler result changes.
+  `tests/test_run_fingerprint_coverage.py`.
