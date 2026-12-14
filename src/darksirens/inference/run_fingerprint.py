@@ -657,6 +657,8 @@ _NON_SEMANTIC_SAMPLER_OPTIONS = frozenset({
     "show_progress",
     "tinyns_progress_interval",
     "dynesty_diagnostics",
+    "dynesty_diagnostics_interval",
+    "dynesty_diagnostics_overwrite",
     "preflight_only",
     "sampler_preflight",
     "sampler_preflight_max_draws",
@@ -671,10 +673,11 @@ def sampler_semantic(sampler, options) -> dict:
 
     ``options`` is the attribute namespace or mapping of sampler options the
     run uses (``infer``'s ``**sampler_options`` with its defaults filled in).
-    Checkpoint/resume machinery, progress printing and the start-time
-    preflight are excluded, so a requeue that resumes its own checkpoint
-    matches it; every other option (``nlive``, ``dlogz``, ``max_samples``,
-    ``seed``, backend options such as ``tinyns_preset`` or
+    Checkpoint/resume machinery, progress printing, the Dynesty diagnostic
+    plots (``dynesty_diagnostics`` and their interval and overwrite options)
+    and the start-time preflight are excluded, so a requeue that resumes its
+    own checkpoint matches it; every other option (``nlive``, ``dlogz``,
+    ``max_samples``, ``seed``, backend options such as ``tinyns_preset`` or
     ``dynesty_walks``) is recorded at its value.  An option passed
     explicitly at a backend default it would otherwise take implicitly
     counts as a difference (the gate then fails closed).

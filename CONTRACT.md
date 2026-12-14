@@ -600,7 +600,8 @@ fingerprinted by `ds.infer`
 (`run_fingerprint.inference_target_semantic`): the target's parameter plan
 (`parameter_plan_semantic`), `core_numerics_semantic()`, the sampler and its
 target-setting options (`sampler_semantic`: everything except checkpoint and
-resume machinery, progress printing and the preflight), and the target's
+resume machinery, progress printing, the Dynesty diagnostic plots and their
+interval and overwrite options, and the preflight), and the target's
 optional `identity` and `provenance`. `run_fingerprint.json` is written beside
 every checkpoint the run writes; a resume whose checkpoint directory holds a
 different or no fingerprint raises `ResumeFingerprintError`, naming each
