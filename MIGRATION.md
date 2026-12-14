@@ -2816,8 +2816,9 @@ before.
 A review on 2026-12-12 confirmed findings against main at 0c81cb1. Each fix
 below is its own commit. No log-likelihood of an input that is still accepted
 changes: the changes are refusals of inputs that gave a wrong answer without
-an error, a fingerprint written where its checkpoint is, and test and CI
-coverage.
+an error, a fingerprint written where its checkpoint is, an earlier dynesty
+checkpoint moved aside before a fresh run's fingerprint is written, and test
+and CI coverage.
 
 - **Legacy-parity comparators.** `tools/compare_spectral_probe.py`,
   `compare_cosmology_probe.py` and `compare_catalog_kernel_probe.py` passed a
@@ -2884,9 +2885,26 @@ coverage.
   resume it. The same `FileExistsError` is now raised before anything is
   written. Nothing else changes: the refused runs were refused before, and
   every accepted run is unchanged. A fresh dynesty run over an existing
-  checkpoint is unchanged (it still writes its fingerprint before dynesty's
-  first save); what it should do is left to the owner.
+  checkpoint is the next item.
   `tests/test_tinyns_v1_adapter.py`.
+- **A fresh dynesty `InferenceTarget` run into a path that already holds a
+  checkpoint moves that checkpoint aside before its fingerprint is written.**
+  `ds.infer` writes a fresh run's `run_fingerprint.json` before dynesty's
+  first save (`checkpoint_every` seconds in, or at the end). A run that
+  stopped before then (killed, preempted, or failing in the preflight) left
+  the earlier run's checkpoint beside its own fingerprint: the gate then
+  refused that checkpoint's own resume and let the other configuration resume
+  it, which returned the earlier run's chain under the new run's digest. Now
+  the earlier checkpoint and the `run_fingerprint.json` beside it are first
+  renamed to `<name>.superseded-<UTC>`, with one UTC stamp for both
+  (`run_fingerprint.move_aside_superseded_checkpoint`), and one line is
+  printed saying so. Nothing is deleted or overwritten; renaming both back
+  restores the earlier run and its resume. A resume, a run without a
+  checkpoint, TinyNS runs and every sampler result are unchanged. A fresh
+  rerun into the same checkpoint path, for example darksirens-lensing's
+  `out_dir/dynesty.save` with `sampler.resume=false`, now leaves one pair of
+  `.superseded-` files per earlier checkpoint.
+  `tests/test_run_fingerprint_coverage.py`.
 - **The PE chi_eff fold is tested without gwcat.** Six tests import gwcat and
   skipped in every CI job, among them the only test of the numbers of the PE
   fold (`chi_eff_in_p_pe=False`: `p_pe` times the chi_eff prior); a sign error

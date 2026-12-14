@@ -460,7 +460,11 @@ def _stamp_target_fingerprint(target, sampler, opts):
     ``resume_force=True``) and writes ``run_fingerprint.json`` beside every
     checkpoint the run writes. A fresh TinyNS 1.x run whose checkpoint path
     already holds a file raises ``FileExistsError`` first, as the adapter
-    would, so the fingerprint of that file's run is kept. A run with no
+    would, so the fingerprint of that file's run is kept. A fresh dynesty run
+    whose checkpoint path already holds a file renames that file and the
+    ``run_fingerprint.json`` beside it to ``<name>.superseded-<UTC>`` before
+    stamping (``run_fingerprint.move_aside_superseded_checkpoint``), so its
+    fingerprint never describes the earlier run's checkpoint. A run with no
     checkpoint persists nothing to resume, so nothing is built or written.
     Returns the digest, or ``None``.
     """
@@ -482,6 +486,7 @@ def _stamp_target_fingerprint(target, sampler, opts):
         ResumeFingerprintError,
         gate_and_stamp_checkpoint_fingerprint,
         inference_target_fingerprint,
+        move_aside_superseded_checkpoint,
     )
 
     if target.identity is None and target.provenance is None:
@@ -495,6 +500,11 @@ def _stamp_target_fingerprint(target, sampler, opts):
             stacklevel=4,  # the caller of infer()
         )
     fingerprint = inference_target_fingerprint(target, sampler=sampler, options=opts)
+    if sampler == "dynesty" and resume_dir is None and write_dirs:
+        # dynesty first saves checkpoint_every seconds in (or at the end), so
+        # a fresh run that stopped before then would leave an earlier run's
+        # checkpoint beside this run's fingerprint: move that one aside first.
+        move_aside_superseded_checkpoint(getattr(opts, "checkpoint_file_resolved", None))
     try:
         gate_and_stamp_checkpoint_fingerprint(
             opts,

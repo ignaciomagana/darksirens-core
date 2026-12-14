@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import warnings
 
 import numpy as np
@@ -499,6 +500,53 @@ def test_target_resume_of_a_pre_fingerprint_checkpoint(tmp_path, fake_sampler):
     # is gated normally.
     assert _stored(run)["digest"] == out["run_fingerprint_digest"]
     infer(_target(), **resume)
+
+
+def test_fresh_dynesty_target_run_moves_an_earlier_checkpoint_aside(
+    tmp_path, fake_sampler, capsys
+):
+    # A fresh dynesty run stamps its fingerprint before dynesty's first save.
+    # An earlier run's checkpoint at that path, and its fingerprint, are
+    # renamed to <name>.superseded-<UTC> first, so a run that stops before
+    # that save (the fake sampler writes nothing) never leaves the earlier
+    # checkpoint beside its own fingerprint.
+    run = tmp_path / "run"
+    run.mkdir()
+    checkpoint = run / "checkpoint.dynesty.pkl"
+    a = _target()
+    first = infer(a, nlive=50, **_dynesty(run))
+    assert sorted(p.name for p in run.iterdir()) == [FINGERPRINT_BASENAME]
+    checkpoint.write_bytes(b"run A's dynesty state")  # A's save
+    resume = dict(_dynesty(run), resume_from_resolved=str(checkpoint))
+    infer(a, nlive=50, **resume)  # a resume moves nothing
+    assert sorted(p.name for p in run.iterdir()) == [checkpoint.name, FINGERPRINT_BASENAME]
+    assert "superseded" not in capsys.readouterr().out
+
+    b = _target(identity={"package": "companion", "target": "demo", "version": "2"})
+    second = infer(b, nlive=50, **_dynesty(run))
+    assert second["run_fingerprint_digest"] != first["run_fingerprint_digest"]
+    moved = sorted(p.name for p in run.iterdir() if ".superseded-" in p.name)
+    stamps = {name.split(".superseded-")[1] for name in moved}
+    assert len(moved) == 2 and len(stamps) == 1
+    (stamp,) = stamps
+    assert re.fullmatch(r"\d{8}T\d{12}Z", stamp)
+    old_checkpoint = run / f"{checkpoint.name}.superseded-{stamp}"
+    old_fingerprint = run / f"{FINGERPRINT_BASENAME}.superseded-{stamp}"
+    assert old_checkpoint.read_bytes() == b"run A's dynesty state"
+    assert _stored(run, old_fingerprint.name)["digest"] == first["run_fingerprint_digest"]
+    assert not checkpoint.exists()
+    assert _stored(run)["digest"] == second["run_fingerprint_digest"]
+    lines = [line for line in capsys.readouterr().out.splitlines() if "superseded" in line]
+    assert len(lines) == 1 and str(checkpoint) in lines[0] and stamp in lines[0]
+
+    # Nothing is lost: renaming both back restores run A, whose resume is
+    # accepted, while B's resume of it is refused.
+    os.replace(old_checkpoint, checkpoint)
+    os.replace(old_fingerprint, run / FINGERPRINT_BASENAME)
+    with pytest.raises(ResumeFingerprintError, match=r"inference_target\.identity\.version"):
+        infer(b, nlive=50, **resume)
+    again = infer(a, nlive=50, **resume)
+    assert again["run_fingerprint_digest"] == first["run_fingerprint_digest"]
 
 
 def test_tinyns_checkpoint_locations(tmp_path):
