@@ -660,8 +660,9 @@ class BoundAnalysis:
         the first call. :meth:`__call__` and its program are untouched. Both
         programs are traced under the settings the binding was made with: a
         first trace after ``configure_normalization_grids`` or the
-        ``missing_density`` of ``configure_catalog_evaluation`` changed them
-        raises ``RuntimeError`` (rebind, or restore them).
+        ``missing_density`` or ``sigma_eff_floor`` of
+        ``configure_catalog_evaluation`` changed them raises ``RuntimeError``
+        (rebind, or restore them).
         For a one-catalog field analysis (``catalog_sky_weighting="field"``)
         under the hard guard, ``log_mu`` and every ``event_log_evidence`` are
         unnormalised, each offset by ``+log Z_1``, which cancels from the
@@ -1108,9 +1109,9 @@ def _trace_settings():
     before the opt-in pairing m1 grid is sized, which every trace does for
     its own model from these, so a wider model traced in between changes
     nothing) and the catalog evaluation settings
-    (``configure_catalog_evaluation``; of these only ``missing_density`` is
-    read at trace time, the kernel layout and window are fixed in the
-    catalog views at bind).
+    (``configure_catalog_evaluation``; of these ``missing_density`` and
+    ``sigma_eff_floor`` are read at trace time, the floor also at bind, and
+    the kernel layout and window are fixed in the catalog views at bind).
     """
     from darksirens.population.utils import configured_normalization_grid_settings
 
@@ -1139,6 +1140,11 @@ def _require_trace_settings(bound) -> None:
         changed.append(
             f"missing_density {evaluation.missing_density!r} -> "
             f"{live_evaluation.missing_density!r}"
+        )
+    if live_evaluation.sigma_eff_floor != evaluation.sigma_eff_floor:
+        changed.append(
+            f"sigma_eff_floor {evaluation.sigma_eff_floor!r} -> "
+            f"{live_evaluation.sigma_eff_floor!r}"
         )
     if changed:
         raise RuntimeError(

@@ -323,6 +323,7 @@ def check_kernels_below_zero(catalog: GalaxyCatalog, sigma_kde_lo, sigma_kde_hi)
     dz = np.asarray(catalog.dzgals)
     ng = np.asarray(catalog.ngals)
     reach = KERNEL_WIDTHS_BELOW_ZERO_MAX
+    floor = sigma_eff_floor()
     cols = np.arange(z.shape[1])[None, :]
     n_far, first_far, n_part, sigma_needed = 0, None, 0, 0.0
     for rows in row_blocks(z.shape[0], z.shape[1]):
@@ -334,9 +335,9 @@ def check_kernels_below_zero(catalog: GalaxyCatalog, sigma_kde_lo, sigma_kde_hi)
             continue
         depth = -z_rows[negative].astype(np.float64)
         var = dz[rows][negative].astype(np.float64) ** 2
-        far = depth > reach * np.maximum(np.sqrt(var + sigma_kde_hi**2), SIGMA_EFF_FLOOR)
+        far = depth > reach * np.maximum(np.sqrt(var + sigma_kde_hi**2), floor)
         part = ~far & (
-            depth > reach * np.maximum(np.sqrt(var + sigma_kde_lo**2), SIGMA_EFF_FLOOR)
+            depth > reach * np.maximum(np.sqrt(var + sigma_kde_lo**2), floor)
         )
         if far.any():
             if first_far is None:
@@ -349,7 +350,7 @@ def check_kernels_below_zero(catalog: GalaxyCatalog, sigma_kde_lo, sigma_kde_hi)
             sigma_needed = max(sigma_needed, float(needed.max()))
     if n_far:
         row, slot = first_far
-        width = max(float(np.hypot(dz[row, slot], sigma_kde_hi)), SIGMA_EFF_FLOOR)
+        width = max(float(np.hypot(dz[row, slot], sigma_kde_hi)), floor)
         raise ValueError(
             f"{n_far} real {'galaxy lies' if n_far == 1 else 'galaxies lie'} more than "
             f"{reach:g} effective redshift widths below z = 0 (first: row {row}, slot "
