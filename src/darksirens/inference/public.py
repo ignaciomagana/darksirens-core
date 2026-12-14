@@ -403,6 +403,18 @@ def _directory(path):
     return os.path.dirname(os.path.abspath(os.fspath(path)))
 
 
+def _tinyns_is_v1():
+    """Whether the installed TinyNS is 1.x (``run_tinyns``'s own dispatch rule).
+
+    ``False`` when TinyNS is not installed: the run then fails at the sampler,
+    and the 0.x path rule is kept. The adapter imports TinyNS, so this facade
+    imports no backend.
+    """
+    from darksirens.inference.tinyns_v1_adapter import installed_tinyns_is_v1
+
+    return installed_tinyns_is_v1()
+
+
 def _checkpoint_dirs(sampler, opts):
     """Directories of the checkpoints this run writes, and of the one it resumes.
 
@@ -412,6 +424,9 @@ def _checkpoint_dirs(sampler, opts):
     ``tinyns_resume_from`` and ``tinyns_checkpoint_path_out`` take
     precedence over those, and a resume without an explicit output path
     rewrites the checkpoint it resumes (or the configured checkpoint path).
+    TinyNS 0.x writes ``tinyns_checkpoint_path_out`` only on a resume; TinyNS
+    1.x writes it on a fresh run too (``tinyns_v1_adapter.v1_checkpoint_path``:
+    out, else path, else resume).
     Returns ``((), None)`` when the run neither writes nor resumes one.
     """
     if sampler not in _CHECKPOINTING_SAMPLERS:
@@ -429,6 +444,8 @@ def _checkpoint_dirs(sampler, opts):
         out = getattr(opts, "tinyns_checkpoint_path_out", None)
         if resume:
             writes.append(out or path or resume)
+        elif out and _tinyns_is_v1():
+            writes.append(out)
         else:
             writes.append(path)
     write_dirs = tuple(_directory(item) for item in writes if item)
@@ -441,16 +458,35 @@ def _stamp_target_fingerprint(target, sampler, opts):
 
     Gates the resume (a mismatch raises ``ResumeFingerprintError`` unless
     ``resume_force=True``) and writes ``run_fingerprint.json`` beside every
-    checkpoint the run writes. A run with no checkpoint persists nothing to
-    resume, so nothing is built or written. Returns the digest, or ``None``.
+    checkpoint the run writes. A fresh TinyNS 1.x run whose checkpoint path
+    already holds a file raises ``FileExistsError`` first, as the adapter
+    would, so the fingerprint of that file's run is kept. A fresh dynesty run
+    whose checkpoint path already holds a file renames that file and the
+    ``run_fingerprint.json`` beside it to ``<name>.superseded-<UTC>`` before
+    stamping (``run_fingerprint.move_aside_superseded_checkpoint``), so its
+    fingerprint never describes the earlier run's checkpoint. A run with no
+    checkpoint persists nothing to resume, so nothing is built or written.
+    Returns the digest, or ``None``.
     """
     write_dirs, resume_dir = _checkpoint_dirs(sampler, opts)
     if not write_dirs and resume_dir is None:
         return None
+    if sampler == "tinyns" and resume_dir is None and _tinyns_is_v1():
+        # TinyNS 1.x refuses a fresh run over an existing checkpoint
+        # (check_v1_checkpoint_file, inside run_sampler). Refuse before this
+        # run's fingerprint replaces the one that describes that checkpoint.
+        from darksirens.inference.checkpointing import plan_from_opts
+        from darksirens.inference.tinyns_v1_adapter import (
+            check_v1_checkpoint_file,
+            v1_checkpoint_path,
+        )
+
+        check_v1_checkpoint_file(*v1_checkpoint_path(opts, plan_from_opts(opts, "tinyns")))
     from darksirens.inference.run_fingerprint import (
         ResumeFingerprintError,
         gate_and_stamp_checkpoint_fingerprint,
         inference_target_fingerprint,
+        move_aside_superseded_checkpoint,
     )
 
     if target.identity is None and target.provenance is None:
@@ -464,6 +500,11 @@ def _stamp_target_fingerprint(target, sampler, opts):
             stacklevel=4,  # the caller of infer()
         )
     fingerprint = inference_target_fingerprint(target, sampler=sampler, options=opts)
+    if sampler == "dynesty" and resume_dir is None and write_dirs:
+        # dynesty first saves checkpoint_every seconds in (or at the end), so
+        # a fresh run that stopped before then would leave an earlier run's
+        # checkpoint beside this run's fingerprint: move that one aside first.
+        move_aside_superseded_checkpoint(getattr(opts, "checkpoint_file_resolved", None))
     try:
         gate_and_stamp_checkpoint_fingerprint(
             opts,

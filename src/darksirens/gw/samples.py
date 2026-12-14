@@ -330,6 +330,42 @@ def _decoded_event_names(f):
     )
 
 
+def _require_one_block_per_event(attrs, event_names, n_events, path, conversion_hint=""):
+    """Refuse a PE store that holds one event in more than one block.
+
+    gwcat's waveform_policy='all' writes an event once per sample set and
+    flags it homogeneous_sample_sets=False; the likelihood would count every
+    block as an independent detection. A store that records ``event_names``
+    must name each of its ``nobs`` blocks once. A store without the flag or
+    without names is not checked here.
+    """
+    problems = []
+    if "homogeneous_sample_sets" in attrs and not bool(attrs["homogeneous_sample_sets"]):
+        problems.append(
+            "homogeneous_sample_sets=False (waveform_policy="
+            f"{attrs.get('waveform_policy', '?')!r}): the file holds more than one "
+            "sample set of some event"
+        )
+    if event_names is not None:
+        if len(event_names) != n_events:
+            problems.append(f"{len(event_names)} event_names for nobs={n_events}")
+        repeated = sorted({name for name in event_names if event_names.count(name) > 1})
+        if repeated:
+            problems.append(
+                f"{len(repeated)} event(s) appear more than once in event_names "
+                f"({repeated[:5]})"
+            )
+    if problems:
+        raise RuntimeError(
+            f"PE store {path!r} does not hold exactly one sample block per event: "
+            + "; ".join(problems)
+            + ". The likelihood counts every block as an independent detection, so an "
+            "event held in more than one block is counted more than once; re-export "
+            "with one sample set per event (a waveform_policy other than 'all')."
+            + (f" {conversion_hint}" if conversion_hint else "")
+        )
+
+
 def _report_pe_weight_health(p_pe_2d, fmt, n_events, nsamp, f_attrs=None):
     good = p_pe_2d > 0.0
     w = np.where(good, 1.0 / np.where(good, p_pe_2d, 1.0), 0.0)
@@ -464,6 +500,7 @@ def load_gw_store(gw_path, fit_columns=None) -> GWStore:
             chi_amax = float("nan")
         attrs = _decoded_attrs(f)
         event_names = _decoded_event_names(f)
+        _require_one_block_per_event(attrs, event_names, n_events, gw_path, conversion_hint)
         record_fit_columns = (
             tuple(_decode_hdf5_attr(v) for v in np.atleast_1d(f.attrs["fit_columns"]))
             if "fit_columns" in f.attrs
@@ -651,7 +688,7 @@ _COSMO_OM0_TOL = 0.05
 
 
 #: The declarations gwcat's 2.1 ``contract_hash`` digests
-#: (``gwcat.export.contract.PAIRING_FIELDS``).
+#: (``gwcat.export.contract.PAIRING_FIELDS``) and every 2.1 contract states.
 _PAIRING_FIELDS = (
     "parameter_space",
     "fit_columns",
@@ -660,6 +697,16 @@ _PAIRING_FIELDS = (
     "spin_density_exact",
     "sky_prior_in_density",
     "source_class",
+)
+#: The class-cut declarations gwcat's ``contract_hash`` digests only when they
+#: are set (gwcat ``_PAIRING_FIELDS_WHEN_SET``, added after 2.1 shipped): which
+#: quantity the class cut was applied to, and at what mass. A contract written
+#: earlier does not carry them, which compares as ``None``. gwcat also digests
+#: ``z_max`` when set; core compares it on every pair in
+#: ``_require_matching_event_cut``.
+_PAIRING_FIELDS_WHEN_SET = (
+    "source_class_cut_estimator",
+    "source_class_mass_threshold",
 )
 #: The one unequal (PE, selection) spin-basis pair gwcat's basis rules accept:
 #: a chi_eff PE file and a selection file reweighted to the reference spin
@@ -735,7 +782,11 @@ def _require_matching_hash(events: GWStore, injections: SelectionStore) -> None:
         (pe_contract.get("parameter_space"), sel_contract.get("parameter_space"))
         == _REFERENCE_SPACES
         and all(k in pe_contract and k in sel_contract for k in _PAIRING_FIELDS)
-        and not [k for k in differing if k in _PAIRING_FIELDS and k not in _REFERENCE_FIELDS]
+        and not [
+            k
+            for k in differing
+            if k in _PAIRING_FIELDS + _PAIRING_FIELDS_WHEN_SET and k not in _REFERENCE_FIELDS
+        ]
         and _same_but_reference_spins(
             pe_contract["advisory_columns"], sel_contract["advisory_columns"]
         )
@@ -859,7 +910,12 @@ def _require_matching_event_cut(events: GWStore, injections: SelectionStore) -> 
     Two stated values that differ are refused; a value stated on one side only
     warns, since a name-selected event list can match an injection cut exactly
     without saying so. The rules follow gwcat's pair validator, plus the
-    detection statistic itself when both sides state one.
+    detection statistic itself when both sides state one. As in gwcat's
+    validator, two PE-side cuts are refused whatever the selection file
+    states: a ``snr_min`` from gwcat's ``select()`` (a posterior-median SNR
+    cut, recognised by gwcat's ``selection_spec`` attr; a store without it
+    states the LVK "FAR or SNR" rule) and a ``far_max`` cut that kept events
+    with unknown FAR (``allow_missing_far`` with ``n_events_missing_far > 0``).
     """
     pe_contract = _store_contract(events)
     sel_contract = _store_contract(injections)
@@ -893,6 +949,28 @@ def _require_matching_event_cut(events: GWStore, injections: SelectionStore) -> 
             (mismatch if pe_has_zmax and sel_has_zmax else one_sided).append(where)
         else:
             mismatch.append(where)
+    # gwcat's select(snr_min=...) cuts the POSTERIOR-MEDIAN SNR, ANDed with any
+    # far_max; no injection mask reproduces it (gwcat review 2026-10-20, Medium 28).
+    # gwcat's PE writers record that select() call in 'selection_spec'; a store
+    # without it (darksirens-lensing public_inputs) states the LVK OR cut instead.
+    if np.isfinite(pe_snr) and "selection_spec" in events.attrs:
+        mismatch.append(
+            f"PE snr_min={pe_snr} is gwcat's posterior-median SNR cut"
+            + ("" if np.isnan(pe_far) else f" ANDed with far_max={pe_far}")
+            + ", which no injection detection mask reproduces (select the events by "
+            "FAR or by name)"
+        )
+    # A FAR-cut event list that kept events never tested against the cut
+    # (gwcat's pair validator refuses it too).
+    if np.isfinite(pe_far) and bool(
+        np.asarray(events.attrs.get("allow_missing_far", False)).ravel()[0]
+    ):
+        n_missing = _attr_number(events.attrs.get("n_events_missing_far"))
+        if np.isfinite(n_missing) and n_missing > 0:
+            mismatch.append(
+                f"PE far_max={pe_far} was applied but allow_missing_far=True kept "
+                f"{int(n_missing)} event(s) whose FAR is unknown"
+            )
     if mismatch:
         raise RuntimeError(
             f"PE file {events.path!r} and selection file {injections.path!r} select "

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import warnings
 
 import numpy as np
@@ -501,6 +502,53 @@ def test_target_resume_of_a_pre_fingerprint_checkpoint(tmp_path, fake_sampler):
     infer(_target(), **resume)
 
 
+def test_fresh_dynesty_target_run_moves_an_earlier_checkpoint_aside(
+    tmp_path, fake_sampler, capsys
+):
+    # A fresh dynesty run stamps its fingerprint before dynesty's first save.
+    # An earlier run's checkpoint at that path, and its fingerprint, are
+    # renamed to <name>.superseded-<UTC> first, so a run that stops before
+    # that save (the fake sampler writes nothing) never leaves the earlier
+    # checkpoint beside its own fingerprint.
+    run = tmp_path / "run"
+    run.mkdir()
+    checkpoint = run / "checkpoint.dynesty.pkl"
+    a = _target()
+    first = infer(a, nlive=50, **_dynesty(run))
+    assert sorted(p.name for p in run.iterdir()) == [FINGERPRINT_BASENAME]
+    checkpoint.write_bytes(b"run A's dynesty state")  # A's save
+    resume = dict(_dynesty(run), resume_from_resolved=str(checkpoint))
+    infer(a, nlive=50, **resume)  # a resume moves nothing
+    assert sorted(p.name for p in run.iterdir()) == [checkpoint.name, FINGERPRINT_BASENAME]
+    assert "superseded" not in capsys.readouterr().out
+
+    b = _target(identity={"package": "companion", "target": "demo", "version": "2"})
+    second = infer(b, nlive=50, **_dynesty(run))
+    assert second["run_fingerprint_digest"] != first["run_fingerprint_digest"]
+    moved = sorted(p.name for p in run.iterdir() if ".superseded-" in p.name)
+    stamps = {name.split(".superseded-")[1] for name in moved}
+    assert len(moved) == 2 and len(stamps) == 1
+    (stamp,) = stamps
+    assert re.fullmatch(r"\d{8}T\d{12}Z", stamp)
+    old_checkpoint = run / f"{checkpoint.name}.superseded-{stamp}"
+    old_fingerprint = run / f"{FINGERPRINT_BASENAME}.superseded-{stamp}"
+    assert old_checkpoint.read_bytes() == b"run A's dynesty state"
+    assert _stored(run, old_fingerprint.name)["digest"] == first["run_fingerprint_digest"]
+    assert not checkpoint.exists()
+    assert _stored(run)["digest"] == second["run_fingerprint_digest"]
+    lines = [line for line in capsys.readouterr().out.splitlines() if "superseded" in line]
+    assert len(lines) == 1 and str(checkpoint) in lines[0] and stamp in lines[0]
+
+    # Nothing is lost: renaming both back restores run A, whose resume is
+    # accepted, while B's resume of it is refused.
+    os.replace(old_checkpoint, checkpoint)
+    os.replace(old_fingerprint, run / FINGERPRINT_BASENAME)
+    with pytest.raises(ResumeFingerprintError, match=r"inference_target\.identity\.version"):
+        infer(b, nlive=50, **resume)
+    again = infer(a, nlive=50, **resume)
+    assert again["run_fingerprint_digest"] == first["run_fingerprint_digest"]
+
+
 def test_tinyns_checkpoint_locations(tmp_path):
     a, b, c = (str(tmp_path / name / "ck.npz") for name in "abc")
     opts = _sampler_namespace("tinyns", {"tinyns_checkpoint_path": a})
@@ -520,6 +568,55 @@ def test_tinyns_checkpoint_locations(tmp_path):
     opts = _sampler_namespace("dynesty", {"checkpoint_file_resolved": a})
     assert _checkpoint_dirs("dynesty", opts) == ((), None)
     assert _checkpoint_dirs("numpyro", opts) == ((), None)
+
+
+@pytest.mark.parametrize("v1", [True, False])
+def test_tinyns_fresh_run_stamps_where_the_installed_tinyns_writes(tmp_path, monkeypatch, v1):
+    from darksirens.inference import public
+    from darksirens.inference.checkpointing import plan_from_opts
+    from darksirens.inference.tinyns_v1_adapter import v1_checkpoint_path
+
+    monkeypatch.setattr(public, "_tinyns_is_v1", lambda: v1, raising=False)
+    a, b, c = (str(tmp_path / name / "ck.npz") for name in "abc")
+    combos = [
+        {"tinyns_checkpoint_path": a},
+        {"tinyns_checkpoint_path": a, "tinyns_checkpoint_path_out": c},
+        {"tinyns_checkpoint_path_out": c},
+        {"checkpoint_interval_seconds": 5.0, "checkpoint_file_resolved": a,
+         "tinyns_checkpoint_path_out": c},
+        {"tinyns_resume_from": b},
+        {"tinyns_resume_from": b, "tinyns_checkpoint_path_out": b},
+    ]
+    for options in combos:
+        opts = _sampler_namespace("tinyns", options)
+        write_dirs, _ = _checkpoint_dirs("tinyns", opts)
+        if v1:
+            # TinyNS 1.x writes one file, out or path or resume, fresh or resumed.
+            target, _ = v1_checkpoint_path(opts, plan_from_opts(opts, "tinyns"))
+            assert write_dirs == (os.path.dirname(target),), options
+    # TinyNS 0.x writes tinyns_checkpoint_path_out only on a resume.
+    opts = _sampler_namespace(
+        "tinyns", {"tinyns_checkpoint_path": a, "tinyns_checkpoint_path_out": c}
+    )
+    expected = c if v1 else a
+    assert _checkpoint_dirs("tinyns", opts) == ((os.path.dirname(expected),), None)
+
+
+def test_tinyns_1x_fresh_run_with_an_output_path_leaves_the_other_fingerprint_alone(
+    tmp_path, monkeypatch, fake_sampler
+):
+    from darksirens.inference import public
+
+    monkeypatch.setattr(public, "_tinyns_is_v1", lambda: True, raising=False)
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    other = fingerprint_from_semantic({"another": "run"})
+    save_run_fingerprint(str(first), other)
+    out = infer(_target(), sampler="tinyns", tinyns_checkpoint_path=str(first / "ck.npz"),
+                tinyns_checkpoint_path_out=str(second / "ck.npz"))
+    assert _stored(second)["digest"] == out["run_fingerprint_digest"]
+    assert _stored(first)["digest"] == other["digest"]
 
 
 def test_tinyns_resume_into_a_new_directory_carries_the_fingerprint(tmp_path, fake_sampler):

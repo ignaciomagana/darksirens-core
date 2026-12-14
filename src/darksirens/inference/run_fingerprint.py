@@ -47,6 +47,7 @@ import os
 import tempfile
 import warnings
 from collections.abc import Mapping
+from datetime import datetime, timezone
 
 import numpy as np
 
@@ -873,6 +874,44 @@ def save_run_fingerprint(run_dir: str, fingerprint: dict, *, basename=None) -> s
     return path
 
 
+def move_aside_superseded_checkpoint(checkpoint_path) -> list:
+    """Move an earlier run's checkpoint, and the fingerprint beside it, out of a fresh run's way.
+
+    A fresh run stamps ``run_fingerprint.json`` beside the checkpoint it will
+    write before its sampler first saves (dynesty saves ``checkpoint_every``
+    seconds in, or at the end). A checkpoint already at ``checkpoint_path``
+    belongs to an earlier run, so it and the ``run_fingerprint.json`` in its
+    directory are renamed first, to ``<name>.superseded-<UTC>`` with one UTC
+    stamp for both, and one line is printed saying so. The new fingerprint
+    then never describes the earlier run's checkpoint, even if the new run
+    stops before its first save. Nothing is deleted or overwritten; renaming
+    both files back restores the earlier run and its resume.
+
+    Returns the ``(old, new)`` paths moved: none when no checkpoint is there.
+    """
+
+    if not checkpoint_path or not os.path.exists(checkpoint_path):
+        return []
+    checkpoint_path = os.path.abspath(os.fspath(checkpoint_path))
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    moves = [(checkpoint_path, f"{checkpoint_path}.superseded-{stamp}")]
+    fingerprint = os.path.join(os.path.dirname(checkpoint_path), FINGERPRINT_BASENAME)
+    if os.path.exists(fingerprint):
+        moves.append((fingerprint, f"{fingerprint}.superseded-{stamp}"))
+    for _, new in moves:
+        if os.path.exists(new):
+            raise FileExistsError(f"{new} already exists; not overwriting it")
+    for old, new in moves:
+        os.rename(old, new)
+    print(
+        f"[*] Fresh run: renamed the earlier run's checkpoint {checkpoint_path}"
+        + (f" and its {FINGERPRINT_BASENAME}" if len(moves) > 1 else "")
+        + f" to *.superseded-{stamp} before stamping this run's fingerprint.",
+        flush=True,
+    )
+    return moves
+
+
 def gate_and_stamp_resume_fingerprint(
     opts,
     run_dir,
@@ -1185,6 +1224,7 @@ __all__ = [
     "inference_target_fingerprint",
     "inference_target_semantic",
     "likelihood_options_semantic",
+    "move_aside_superseded_checkpoint",
     "parameter_plan_semantic",
     "resume_provenance_attrs",
     "sampler_semantic",

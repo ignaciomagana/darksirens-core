@@ -216,3 +216,45 @@ def test_ds_infer_resumes_a_tinyns_1x_target_through_the_fingerprint_gate(tmp_pa
     assert again["run_fingerprint_digest"] == first["run_fingerprint_digest"]
     assert again["logZ"] == first["logZ"] and again["niter"] == first["niter"]
     assert again["tinyns_runtime_diagnostics"]["resumed"] is True
+
+
+def test_a_refused_fresh_tinyns_1x_target_run_leaves_the_checkpoint_fingerprint(tmp_path):
+    _tinyns_v1()
+    import json
+
+    import darksirens as ds
+    from darksirens.inference.run_fingerprint import FINGERPRINT_BASENAME, ResumeFingerprintError
+
+    plan = ds.ParameterPlan(
+        labels=("x", "y"),
+        lower=(-5.0, -5.0),
+        upper=(5.0, 5.0),
+        prior_kinds=(("uniform", None, None), ("uniform", None, None)),
+        joint_constraints=(),
+    )
+
+    def target(name, centre):
+        return ds.InferenceTarget(
+            log_likelihood=lambda theta: -0.5 * ((theta[0] - centre) ** 2 + theta[1] ** 2),
+            parameters=plan,
+            identity={"data": name},
+        )
+
+    def stored_digest():
+        return json.loads((tmp_path / FINGERPRINT_BASENAME).read_text())["digest"]
+
+    path = str(tmp_path / "checkpoint.tinyns.npz")
+    options = dict(sampler="tinyns", nlive=100, dlogz=0.5, show_progress=False, seed=4,
+                   checkpoint_interval_seconds=60.0, checkpoint_file_resolved=path)
+    first = ds.infer(target("A", 0.0), **options)
+    assert stored_digest() == first["run_fingerprint_digest"]
+    # A fresh run of another target over A's checkpoint is refused, and A's
+    # fingerprint still describes A's checkpoint.
+    with pytest.raises(FileExistsError, match="resume_from_resolved"):
+        ds.infer(target("B", 1.0), **options)
+    assert stored_digest() == first["run_fingerprint_digest"]
+    with pytest.raises(ResumeFingerprintError, match=r"identity\.data: 'A' \(checkpointed run\) vs 'B'"):
+        ds.infer(target("B", 1.0), resume_from_resolved=path, **options)
+    again = ds.infer(target("A", 0.0), resume_from_resolved=path, **options)
+    assert again["run_fingerprint_digest"] == first["run_fingerprint_digest"]
+    assert again["logZ"] == first["logZ"] and again["niter"] == first["niter"]
