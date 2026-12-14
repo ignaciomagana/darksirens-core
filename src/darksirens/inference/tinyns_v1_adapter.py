@@ -66,6 +66,20 @@ def is_tinyns_v1(tinyns_module) -> bool:
     return head.isdigit() and int(head) >= 1
 
 
+def installed_tinyns_is_v1() -> bool:
+    """Whether the installed TinyNS is 1.x (``run_tinyns``'s own dispatch rule).
+
+    ``False`` when TinyNS is not installed: the run then fails at the sampler,
+    and the 0.x path rule is kept. ``ds.infer``'s checkpoint resolution calls
+    this, so that the public facade itself imports no backend.
+    """
+    try:
+        import tinyns
+    except ImportError:
+        return False
+    return is_tinyns_v1(tinyns)
+
+
 def v1_settings(opts) -> dict:
     """The TinyNS 1.x sampler and run arguments for these run options.
 
@@ -245,6 +259,7 @@ def run_tinyns_v1(likelihood, prior_transform, ndim: int, opts, *, loglike_form)
 
 __all__ = [
     "check_v1_checkpoint_file",
+    "installed_tinyns_is_v1",
     "is_tinyns_v1",
     "run_tinyns_v1",
     "v1_checkpoint_path",

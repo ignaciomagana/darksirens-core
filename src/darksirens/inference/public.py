@@ -407,15 +407,12 @@ def _tinyns_is_v1():
     """Whether the installed TinyNS is 1.x (``run_tinyns``'s own dispatch rule).
 
     ``False`` when TinyNS is not installed: the run then fails at the sampler,
-    and the 0.x path rule is kept.
+    and the 0.x path rule is kept. The adapter imports TinyNS, so this facade
+    imports no backend.
     """
-    try:
-        import tinyns
-    except ImportError:
-        return False
-    from darksirens.inference.tinyns_v1_adapter import is_tinyns_v1
+    from darksirens.inference.tinyns_v1_adapter import installed_tinyns_is_v1
 
-    return is_tinyns_v1(tinyns)
+    return installed_tinyns_is_v1()
 
 
 def _checkpoint_dirs(sampler, opts):
