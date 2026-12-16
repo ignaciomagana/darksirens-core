@@ -144,13 +144,14 @@ def log_likelihood(
     analysis,
     *,
     events,
-    injections,
+    injections=None,
     selection_neff_guard="auto",
     max_likelihood_variance=None,
     sel_batch_size=None,
     pe_event_block=None,
     compute_dtype=None,
     selection_mc_correction=None,
+    log_mu_table=None,
 ):
     """Bind an ordinary analysis to its stores: a callable ``theta -> log L``.
 
@@ -173,6 +174,7 @@ def log_likelihood(
         pe_event_block=pe_event_block,
         compute_dtype=compute_dtype,
         selection_mc_correction=selection_mc_correction,
+        log_mu_table=log_mu_table,
     )
 
 
@@ -189,6 +191,7 @@ def infer(
     compute_dtype=None,
     selection_mc_correction=None,
     guard_report=True,
+    log_mu_table=None,
     **sampler_options,
 ):
     """Run an ordinary analysis or specialized target through core samplers.
@@ -212,6 +215,7 @@ def infer(
         compute_dtype=compute_dtype,
         selection_mc_correction=selection_mc_correction,
         guard_report=guard_report,
+        log_mu_table=log_mu_table,
         **sampler_options,
     )
 

@@ -87,6 +87,7 @@ _INFER_KEYWORDS = (
     "pe_event_block",
     "compute_dtype",
     "guard_report",
+    "log_mu_table",
 )
 
 # Names another darksirens surface spells differently.
@@ -625,6 +626,7 @@ def _bind_ordinary(
     pe_event_block,
     compute_dtype,
     selection_mc_correction=None,
+    log_mu_table=None,
 ):
     """Bind an ordinary analysis with the likelihood options of :func:`infer`."""
     from darksirens.runtime_binding import bind_analysis
@@ -640,6 +642,8 @@ def _bind_ordinary(
         likelihood_options["compute_dtype"] = compute_dtype
     if selection_mc_correction is not None:
         likelihood_options["selection_mc_correction"] = selection_mc_correction
+    if log_mu_table is not None:
+        likelihood_options["log_mu_table"] = log_mu_table
 
     return bind_analysis(
         analysis,
@@ -653,19 +657,20 @@ def log_likelihood(
     analysis,
     *,
     events,
-    injections,
+    injections=None,
     selection_neff_guard="auto",
     max_likelihood_variance=None,
     sel_batch_size=None,
     pe_event_block=None,
     compute_dtype=None,
     selection_mc_correction=None,
+    log_mu_table=None,
 ):
     """Bind an ordinary analysis to its stores: the log-likelihood :func:`infer` samples.
 
     Returns a callable ``theta -> log L`` (a
     :class:`~darksirens.runtime_binding.BoundAnalysis`), bound exactly as
-    :func:`infer` binds it, with the same six likelihood options. ``theta``
+    :func:`infer` binds it, with the same seven likelihood options. ``theta``
     has one value per ``analysis.parameters.labels`` entry, in that order;
     the call is jitted and returns a JAX scalar. With no sampler to resolve
     against, ``selection_neff_guard="auto"`` is the hard guard (``-inf``
@@ -673,6 +678,9 @@ def log_likelihood(
     sampler; ``"soft"`` gives the penalised wall that ``infer(...,
     sampler="numpyro")`` samples. The bound object also works with
     :func:`darksirens.decode_parameters`.
+
+    With ``log_mu_table``, ``injections`` is omitted and the table supplies
+    the selection integral (:func:`darksirens.runtime_binding.bind_analysis`).
     """
     if isinstance(analysis, InferenceTarget):
         raise TypeError(
@@ -689,6 +697,7 @@ def log_likelihood(
         pe_event_block=pe_event_block,
         compute_dtype=compute_dtype,
         selection_mc_correction=selection_mc_correction,
+        log_mu_table=log_mu_table,
     )
 
 
@@ -705,13 +714,14 @@ def infer(
     compute_dtype=None,
     selection_mc_correction=None,
     guard_report=True,
+    log_mu_table=None,
     **sampler_options,
 ):
     """Run an ordinary analysis or specialized target through core samplers.
 
     Ordinary analyses retain the existing API and require both standardized GW
     stores. An :class:`InferenceTarget` already owns its likelihood, so stores
-    and the six likelihood options below must be omitted. Backend-specific
+    and the seven likelihood options below must be omitted. Backend-specific
     options keep their existing names. A keyword that neither ``infer`` nor
     any sampler backend reads (a misspelling, or another surface's name such
     as ``bind_analysis``'s ``selection_neff_soft_guard``) raises
@@ -730,9 +740,15 @@ def infer(
     default, or ``'float32'``). ``selection_mc_correction`` is the form of the
     selection Monte-Carlo term, ``'none'`` (what ``None`` gives), ``'farr'`` or
     ``'heinzel_vitale'``
-    (:func:`darksirens.selection.gw.selection_log_correction`). These six names
+    (:func:`darksirens.selection.gw.selection_log_correction`). These seven names
     are likelihood options, not sampler options, and never enter the sampler
     namespace.
+
+    ``log_mu_table`` is the opt-in tabulated selection integral of
+    :func:`darksirens.runtime_binding.bind_analysis`, a
+    :class:`~darksirens.selection.log_mu_table.LogMuTable` or the path of a
+    table file. An ordinary analysis given one takes ``events`` and no
+    ``injections``.
 
     Ordinary results also carry ``log_prior_volume_fraction`` and, when the
     sampler reports a finite ``logZ``, ``logZ_corrected`` (``logZ`` minus
@@ -846,6 +862,11 @@ def infer(
                 "omitted for an InferenceTarget; build the target's likelihood with "
                 "them instead"
             )
+        if log_mu_table is not None:
+            raise TypeError(
+                "log_mu_table must be omitted for an InferenceTarget; build the "
+                "target's likelihood with it instead"
+            )
         sampler = _resolve_sampler(sampler, plan)
         if len(plan.labels):
             _warn_built_for_another_sampler(analysis, sampler)
@@ -916,7 +937,10 @@ def infer(
             result, float(analysis.log_prior_volume_fraction)
         )
 
-    if events is None or injections is None:
+    if log_mu_table is not None:
+        if events is None:
+            raise TypeError("an ordinary analysis with a log_mu_table requires events")
+    elif events is None or injections is None:
         raise TypeError(
             "ordinary analyses require both events and injections"
         )
@@ -939,6 +963,7 @@ def infer(
         pe_event_block=pe_event_block,
         compute_dtype=compute_dtype,
         selection_mc_correction=selection_mc_correction,
+        log_mu_table=log_mu_table,
     )
 
     prior_transform = None

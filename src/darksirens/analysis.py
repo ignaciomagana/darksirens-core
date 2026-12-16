@@ -366,6 +366,21 @@ class ParameterPlan:
         """The decoded :attr:`catalog_model` (``{}`` when it is not set)."""
         return json.loads(self.catalog_model) if self.catalog_model else {}
 
+    def fixed_values(self) -> dict[str, float]:
+        """Return the value of every parameter the plan holds fixed.
+
+        Returns
+        -------
+        dict of str to float
+            Fixed cosmology, population, and survey values, by label.
+        """
+        fixed = dict(self.fixed_cosmology)
+        if self.fixed_population is not None:
+            fixed.update(zip(self.population_labels, self.fixed_population))
+        fixed.update(self.fixed_population_values)
+        fixed.update(self.fixed_survey)
+        return {str(label): float(value) for label, value in fixed.items()}
+
 
 def _canonical_json(value) -> str:
     """Sorted-key, compact JSON text of a JSON-like value (the plan's record)."""
