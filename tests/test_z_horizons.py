@@ -63,6 +63,7 @@ def _keep_injections(injections, keep):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_horizons_beyond_the_data_change_nothing(kind):
+    """Check that horizons above every sample leave the likelihood unchanged."""
     events, injections = _stores()
     base = _value(_analysis(kind), events, injections)
     far = _value(
@@ -74,6 +75,7 @@ def test_horizons_beyond_the_data_change_nothing(kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_selection_horizon_drops_injections_beyond_it(kind):
+    """Check that a selection horizon equals removing the injections beyond it."""
     events, injections = _stores()
     z_sel = _z(injections.columns["dL"])
     horizon = float(np.quantile(z_sel, 0.7))
@@ -87,6 +89,7 @@ def test_selection_horizon_drops_injections_beyond_it(kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_pop_horizon_above_every_pe_sample_is_the_selection_horizon(kind):
+    """Check that a population horizon above the PE samples cuts only the injections."""
     events, injections = _stores()
     z_pe_max = float(_z(events.columns["dL"]).max())
     z_sel_max = float(_z(injections.columns["dL"]).max())
@@ -101,12 +104,14 @@ def test_pop_horizon_above_every_pe_sample_is_the_selection_horizon(kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 def test_pop_horizon_below_every_pe_sample_has_no_support(kind):
+    """Check that a population horizon below every PE sample gives ``-inf``."""
     events, injections = _stores()
     horizon = 0.5 * float(_z(events.columns["dL"]).min())
     assert _value(_analysis(kind, pop_z_horizon=horizon), events, injections) == -np.inf
 
 
 def test_fingerprint_records_set_horizons_only():
+    """Check that the plan's fingerprint block lists horizons only when they are set."""
     base = _analysis("complete")
     both = _analysis("complete", selection_z_horizon=0.5, pop_z_horizon=0.8)
     assert "z_horizons" not in parameter_plan_semantic(base.parameters)
