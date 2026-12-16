@@ -94,15 +94,16 @@ def _runtime_events():
     return pe, selection, nsamp, nsel
 
 
-def _base_analysis(*, angular="isotropic"):
+def _base_analysis(*, angular="isotropic", **horizons):
     return model(
         cosmology=Cosmology(H0=67.74, Om0=0.3075),
         population=Population("powerlaw+peak", fixed=True),
         angular=angular,
+        **horizons,
     )
 
 
-def _direct_spectral(base, pe, selection, nsamp, nsel, *, angular_params=None):
+def _direct_spectral(base, pe, selection, nsamp, nsel, *, angular_params=None, **horizons):
     return spectral_siren_log_likelihood(
         CosmologyParameters(67.74, 0.3075, -1.0, 0.0),
         np.asarray(base.parameters.fixed_population),
@@ -119,6 +120,7 @@ def _direct_spectral(base, pe, selection, nsamp, nsel, *, angular_params=None):
         angular_params=angular_params,
         selection_neff_soft_guard=True,
         max_likelihood_variance=MAX_VAR,
+        **horizons,
     )
 
 
@@ -158,6 +160,25 @@ def test_volume_model_is_exact_spectral_wrapper_and_states_are_separate():
     assert any(state is selection_state for state in redshift.density_states)
     assert redshift.aux_calls == 1
     assert redshift.aux_state is auxiliary_state
+
+    # A horizon of the base analysis reaches the target's likelihood.
+    horizon = dict(selection_z_horizon=0.105)
+    target = make_host_density_target(
+        _base_analysis(**horizon),
+        redshift_model=VolumeRedshiftModel(),
+        gw_pe=pe,
+        gw_selection=selection,
+        pe_state=None,
+        selection_state=None,
+        n_events=1,
+        nsamp=nsamp,
+        n_draw=float(nsel),
+        selection_neff_soft_guard=True,
+        max_likelihood_variance=MAX_VAR,
+    )
+    cut = _direct_spectral(base, pe, selection, nsamp, nsel, **horizon)
+    np.testing.assert_array_equal(np.asarray(target.log_likelihood(np.empty(0))), np.asarray(cut))
+    assert float(cut) != float(expected)
 
 
 def test_auxiliary_term_is_added_exactly_once_and_reported():
