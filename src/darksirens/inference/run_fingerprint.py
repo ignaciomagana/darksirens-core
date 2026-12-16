@@ -329,6 +329,12 @@ def parameter_plan_semantic(plan) -> dict:
 #     correction, so a "none" run must not resume a "farr" checkpoint.  It is
 #     recorded unless it is "farr", the default until 2026-10-31, so a default
 #     binding records "none" and a binding under "farr" keeps its old digest.
+#   * log_mu_table reads the selection integral and its N_eff from a table
+#     instead of the injections.  It is recorded as the digest of the table's
+#     nodes, values, errors, and fixed values, not of the names of its axes,
+#     so a table records one entry whether it names a population parameter by
+#     label or by ASCII name.  The mapping form, which cannot resolve those
+#     names, records the same entry.
 # sel_batch_size and pe_event_block are layout only.  A selection batch is a
 # log-sum-exp over a disjoint slice of the injections, combined by another
 # log-sum-exp (log-sum-exp is additive over disjoint index sets); the padding
@@ -351,6 +357,7 @@ _LIKELIHOOD_VALUE_OPTIONS = (
     "max_likelihood_variance",
     "selection_neff_soft_guard",
     "selection_mc_correction",
+    "log_mu_table",
 )
 
 
@@ -372,6 +379,10 @@ def likelihood_options_semantic(source) -> dict:
     ``"one_catalog_field_density": "normalised"`` (its density is
     ``n_1 / Z_1`` there since 2026-10-20; see the note above
     ``_LIKELIHOOD_LAYOUT_OPTIONS``).
+    ``log_mu_table`` enters only when a table is bound, as
+    :func:`~darksirens.selection.log_mu_table.log_mu_table_digest`; a table
+    that is not a ``LogMuTable``, a ``str``, or an ``os.PathLike`` raises
+    ``TypeError``.
     ``sel_batch_size`` and ``pe_event_block`` never enter: they change the
     memory layout of the same sums, not their value (see the note above
     ``_LIKELIHOOD_LAYOUT_OPTIONS``).  A mapping key that is not a
@@ -433,6 +444,22 @@ def likelihood_options_semantic(source) -> dict:
         out["selection_neff_soft_guard"] = True
         if not isinstance(source, Mapping) and _is_one_catalog_field(source):
             out["one_catalog_field_density"] = "normalised"
+    table = _get("log_mu_table", None)
+    if table is not None:
+        from darksirens.selection.log_mu_table import (
+            LogMuTable,
+            load_log_mu_table,
+            log_mu_table_digest,
+        )
+
+        if isinstance(table, (str, os.PathLike)):
+            table = load_log_mu_table(table)
+        elif not isinstance(table, LogMuTable):
+            raise TypeError(
+                "log_mu_table must be a LogMuTable or the path of a table file, got "
+                f"{type(table).__name__}"
+            )
+        out["log_mu_table"] = log_mu_table_digest(table)
     return canonical_semantic(out, "semantic.core_numerics.likelihood_options")
 
 
@@ -593,6 +620,8 @@ def core_numerics_semantic(likelihood=None) -> dict:
     opt-in pairing m1 grid on, a binding's ``normalization_grids`` are the
     grid sized for its own population model (what its likelihood traces
     with); without a binding they are the process's current settings.
+    A binding with a ``log_mu_table`` also adds the table's digest there, so
+    every binding without one keeps its digest.
     """
 
     from darksirens.catalog.settings import catalog_evaluation_settings

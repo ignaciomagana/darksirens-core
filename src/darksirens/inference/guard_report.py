@@ -35,6 +35,9 @@ log-likelihood bias, and the report warns when it exceeds
 binding (see :func:`darksirens.inference.public.infer`). The coverage check
 reads a core binding's injections, which a target does not expose, so a
 target's report has no ``selection_coverage``.
+
+A binding with a ``log_mu_table`` reads no injections: for it the table's error
+budget replaces the coverage check.
 """
 
 from __future__ import annotations
@@ -89,6 +92,8 @@ COVERAGE_SHELL = 0.1
 # One warning when N_obs times the largest weight share of that shell (about
 # the log-likelihood bias of a campaign that stops there) exceeds this.
 COVERAGE_WARN_NATS = 0.1
+# One warning when N_obs times a log mu table's sigma_log_mu exceeds this.
+LOG_MU_TABLE_WARN_NATS = 0.1
 _COSMOLOGY_LABELS = ("H0", "Om0", "w0", "wa")
 
 #: The form a report records for a bound object or target that states no
@@ -245,9 +250,17 @@ def selection_coverage(bound, thetas, *, shell: float = COVERAGE_SHELL, log_mu=N
     A share well above zero says the campaign's detections pile up against
     its distance edge: it probably stops inside the detectable volume, and
     ``N_obs`` times the share is about the bias of the log-likelihood there.
+
+    A binding with a ``log_mu_table`` raises ``ValueError``: it reads no
+    injections.
     """
     import jax.numpy as jnp
 
+    if getattr(bound, "log_mu_table", None) is not None:
+        raise ValueError(
+            "a binding with a log_mu_table reads no injections: there is no "
+            "injection coverage to check"
+        )
     selection = bound.gw_selection
     dL = np.asarray(selection.dL, dtype=float)
     valid = np.asarray(selection.valid, dtype=bool)
@@ -373,6 +386,13 @@ def guard_report(
     :class:`~darksirens.InferenceTarget`, which refuses that argument),
     through the target's builder, which sets the cap when it builds the
     target. ``for_target`` changes only that sentence, never the report.
+
+    When ``bound`` reads ``log mu`` from a log mu table, ``log_mu_table``
+    replaces ``selection_coverage``: the table's ``sigma_log_mu`` (its largest
+    Monte-Carlo error and its interpolation error, added in quadrature) and
+    ``sigma_nats`` (``N_obs`` times it). The guards act on the table's error
+    at each draw. This entry bounds it over the whole table and warns once
+    when ``sigma_nats`` exceeds ``LOG_MU_TABLE_WARN_NATS``.
     """
     import jax.numpy as jnp
 
@@ -420,7 +440,16 @@ def guard_report(
         report["selection_mc_correction"] = correction
     if other is not None:
         report["non_finite_other"] = other
-    coverage = _coverage_report(bound, prior_transform, labels, points, log_mus)
+    table = getattr(bound, "log_mu_table", None)
+    if table is None:
+        coverage = _coverage_report(bound, prior_transform, labels, points, log_mus)
+    else:
+        coverage = None
+        sigma = float(table.sigma_log_mu)
+        report["log_mu_table"] = {
+            "sigma_log_mu": sigma,
+            "sigma_nats": float(bound.n_events) * sigma,
+        }
     if coverage is not None:
         report["selection_coverage"] = coverage
     elapsed = time.perf_counter() - t0
@@ -479,6 +508,18 @@ def guard_report(
             UserWarning,
             stacklevel=4,
         )
+    if table is not None and report["log_mu_table"]["sigma_nats"] > LOG_MU_TABLE_WARN_NATS:
+        entry = report["log_mu_table"]
+        warnings.warn(
+            f"The log mu table's error reaches {entry['sigma_log_mu']:.3g} "
+            "(Monte-Carlo and interpolation errors combined): N_obs times that is "
+            f"{entry['sigma_nats']:.3g} nats on the log-likelihood. The guards "
+            "remove only the part of the prior where it exceeds their bound. "
+            "Rebuild the table with more injections per node or a finer grid. "
+            "result['guard_report']['log_mu_table'] records it.",
+            UserWarning,
+            stacklevel=4,
+        )
     return report
 
 
@@ -488,6 +529,7 @@ __all__ = [
     "GUARD_NAMES",
     "GUARD_REPORT_DRAWS",
     "GUARD_WARN_FRACTION",
+    "LOG_MU_TABLE_WARN_NATS",
     "TARGET_GUARD_REPORT_ATTRIBUTES",
     "UNSTATED_SELECTION_MC_CORRECTION",
     "classify_guard",
