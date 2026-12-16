@@ -424,6 +424,16 @@ user typed them rather than as a silent `-inf`:
   misspelling, or another surface's name such as `bind_analysis`'s
   `selection_neff_soft_guard`) raises `TypeError` with the right spelling or
   the closest match, before anything is bound.
+- `ds.infer(..., log_mu_table=table)` (or `ds.log_likelihood`,
+  `bind_analysis`) reads `log mu` from a table on a parameter grid
+  (`darksirens.selection.log_mu_table`) instead of the injections, for
+  spectral, incomplete-catalog, and complete-catalog analyses. The table's
+  errors act as the `N_eff` the guards read:
+  ```python
+  fixed = analysis.parameters.fixed_values()  # the values the table was built at
+  table = LogMuTable(("H0",), (h0_nodes,), log_mu, log_mu_err, interp_err, fixed=fixed)
+  result = ds.infer(analysis, events=events, log_mu_table=table)
+  ```
 - Where the guard cuts the prior is reported. Before sampling an ordinary
   analysis, `ds.infer` evaluates the likelihood's diagnostics at 32 prior
   draws and records in `result["guard_report"]` which guard fired
