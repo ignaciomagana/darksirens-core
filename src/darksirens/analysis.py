@@ -17,7 +17,7 @@ import re
 from typing import Any
 import warnings
 
-from darksirens._specs import Cosmology, Population, fixed_scalar
+from darksirens._specs import Cosmology, Population, _is_real_number, fixed_scalar
 from darksirens.inference.joint_prior import resolve_joint_prior_constraints
 
 
@@ -1379,7 +1379,7 @@ def _resolve_z_horizons(redshift, **horizons) -> tuple[tuple[str, float], ...]:
     for name, value in horizons.items():
         if value is None:
             continue
-        if isinstance(value, bool):
+        if not _is_real_number(value):
             raise TypeError(f"{name} must be a redshift, got {value!r}")
         value = float(value)
         if not (math.isfinite(value) and value > 0.0):

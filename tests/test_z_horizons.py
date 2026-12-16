@@ -2,7 +2,8 @@
 
 Each likelihood (spectral, incomplete catalog, complete catalog) is checked
 for horizons that lie beyond the data, cut the injections, or cut the PE
-samples. One test checks that the run fingerprint records set horizons.
+samples. One test checks that the run fingerprint records set horizons and
+one that invalid horizons and unsupported analyses are refused.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import dataclasses
 import numpy as np
 import pytest
 
-from darksirens import Population
+from darksirens import Counterpart, Population
 from darksirens.cosmology.distances import z_of_dL
 from darksirens.inference.run_fingerprint import parameter_plan_semantic
 from darksirens.runtime_binding import bind_analysis
@@ -113,3 +114,30 @@ def test_fingerprint_records_set_horizons_only():
         "selection_z_horizon": 0.5,
         "pop_z_horizon": 0.8,
     }
+
+
+@pytest.mark.parametrize(
+    "value, error",
+    [(True, TypeError), (np.bool_(True), TypeError), ("0.5", TypeError), (np.array([0.5]), TypeError),
+     (0.0, ValueError), (-1.0, ValueError), (np.nan, ValueError), (np.inf, ValueError)],
+)
+def test_invalid_horizons_are_refused(value, error):
+    """Check that a horizon that is not a finite positive number raises."""
+    for name in ("selection_z_horizon", "pop_z_horizon"):
+        with pytest.raises(error, match=name):
+            _analysis("spectral", **{name: value})
+
+
+def test_horizons_are_refused_for_bright_and_field_analyses():
+    """Check that bright-siren and field-weighted analyses refuse a horizon."""
+    population = Population(MODEL, fixed=FIDUCIALS)
+    unsupported = (
+        dict(
+            counterparts=(Counterpart(z=0.10, dz=0.02, pixel=0, sky_marginalized=False),),
+            counterpart_nside=1,
+        ),
+        dict(catalog=_catalog(), catalog_sky_weighting="field"),
+    )
+    for kwargs in unsupported:
+        with pytest.raises(ValueError, match="pop_z_horizon applies to"):
+            model(cosmology=COSMOLOGY, population=population, pop_z_horizon=0.5, **kwargs)
