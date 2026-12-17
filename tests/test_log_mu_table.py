@@ -24,6 +24,7 @@ from darksirens.selection.log_mu_table import (
     make_log_mu_interpolator,
     save_log_mu_table,
 )
+from darksirens.selection.log_mu_table_builder import build_log_mu_table
 
 from test_partial_fixing import COSMOLOGY, FIDUCIALS, LABELS, MODEL, _catalog, _stores
 
@@ -339,3 +340,54 @@ def test_table_axes_can_be_any_parameter_of_the_analysis():
     assert likelihood_options_semantic(by_label)["log_mu_table"] == entry
     swapped = replace(table, labels=("H0", free, "w0", "Om0", LABELS[0]))
     assert likelihood_options_semantic({"log_mu_table": swapped})["log_mu_table"] != entry
+
+
+@pytest.mark.parametrize("kind", ("spectral", "incomplete", "complete"))
+def test_built_table_reproduces_the_injection_sum(kind):
+    """Check that a built table gives the injection likelihood at its nodes, stays within its
+    stated error between them, and carries the records that binding checks."""
+    events, injections = _stores()
+    injections = replace(injections, attrs={"campaign": "fixture"})
+    analysis = _analysis(kind)
+    nodes = {"H0": np.linspace(55.0, 85.0, 13)}
+    table = build_log_mu_table(analysis, injections=injections, nodes=nodes)
+    assert table.injection_attrs == {"campaign": "fixture"}
+    with_injections = bind_analysis(analysis, events=events, injections=injections)
+    tabulated = bind_analysis(
+        analysis, events=events, log_mu_table=replace(table, interp_err=0.0)
+    )
+    for H0 in (55.0, 70.0, 85.0):
+        want, got = (b.diagnostics(np.array([H0])) for b in (with_injections, tabulated))
+        np.testing.assert_allclose(float(got.log_mu), float(want.log_mu), rtol=1e-12)
+        np.testing.assert_allclose(float(got.n_eff), float(want.n_eff), rtol=1e-10)
+    centers = 0.5 * (nodes["H0"][1:] + nodes["H0"][:-1])
+    errors = [
+        abs(float(tabulated.diagnostics(np.array([H0])).log_mu)
+            - float(with_injections.diagnostics(np.array([H0])).log_mu))
+        for H0 in centers
+    ]
+    np.testing.assert_allclose(table.interp_err, max(errors), rtol=1e-9)
+    if kind != "spectral":
+        return
+    for bad, match in (
+        ({"H0": nodes["H0"], "Om0": [0.2, 0.4]}, "name every sampled parameter once"),
+        ({"H0": nodes["H0"][::-1]}, "must strictly increase"),
+        ({"H0": [70.0, 1e5]}, "no injection has weight there"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            build_log_mu_table(analysis, injections=injections, nodes=bad)
+    # The axes keep the order of the mapping, not that of the sampled parameters.
+    free = LABELS[1]
+    fixed = {label: FIDUCIALS[label] for label in LABELS if label != free}
+    analysis = model(cosmology=COSMOLOGY, population=Population(MODEL, fixed=fixed))
+    nodes = {"PL.alpha": [2.0, 3.0], "H0": [60.0, 70.0, 80.0]}
+    # Sky positions are not needed here, nor is a PE spin ceiling before the table is bound.
+    no_sky = {key: v for key, v in injections.columns.items() if key not in ("ra", "dec")}
+    skyless = replace(injections, columns=no_sky, attrs={"spin_basis": "chieff_reference"})
+    table = build_log_mu_table(analysis, injections=skyless, nodes=nodes)
+    assert table.injection_attrs == skyless.attrs
+    assert table.labels == (free, "H0") and table.log_mu.shape == (2, 3)
+    at = {free: 3.0, "H0": 60.0}
+    theta = np.array([at[label] for label in analysis.parameters.labels])
+    want = bind_analysis(analysis, events=events, injections=injections).diagnostics(theta)
+    assert table.log_mu[1, 0] == float(want.log_mu)
