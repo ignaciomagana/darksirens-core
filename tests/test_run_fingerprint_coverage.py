@@ -528,7 +528,10 @@ def test_fresh_dynesty_target_run_moves_an_earlier_checkpoint_aside(
     checkpoint.write_bytes(b"run A's dynesty state")  # A's save
     resume = dict(_dynesty(run), resume_from_resolved=str(checkpoint))
     infer(a, nlive=50, **resume)  # a resume moves nothing
-    assert sorted(p.name for p in run.iterdir()) == [checkpoint.name, FINGERPRINT_BASENAME]
+    # It records its own fingerprint beside the creator's (see test_target_resume_is_gated).
+    names = sorted(p.name for p in run.iterdir())
+    assert names[:2] == [checkpoint.name, FINGERPRINT_BASENAME] and len(names) == 3
+    assert re.fullmatch(r"run_fingerprint\.resume-.+\.json", names[2]), names
     assert "superseded" not in capsys.readouterr().out
 
     b = _target(identity={"package": "companion", "target": "demo", "version": "2"})
