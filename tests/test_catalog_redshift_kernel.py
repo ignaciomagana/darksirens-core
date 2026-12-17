@@ -6,6 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from _historical_settings import catalog_settings
 from darksirens.catalog.redshift import (
     SIGMA_EFF_FLOOR,
     build_catalog_kernel_state,
@@ -70,6 +71,21 @@ def test_sigma_eff_floor_keeps_spectroscopic_galaxy_live():
     )
     assert float(state.sig_eff[1, 0]) == SIGMA_EFF_FLOOR
     assert np.isfinite(float(state.log_kw[1, 0]))
+    # Row 1's galaxy is at z = 0.31 with dz = 0: one default floor away.
+    z, row = jnp.asarray([0.3101]), jnp.asarray([1], dtype=jnp.int32)
+    params = CatalogParameters(delta=0.0, sigma_kde=0.0)
+    wide = log_catalog_prior_vmap(z, row, COSMO, params, _catalog())
+    with catalog_settings(sigma_eff_floor=1e-5):
+        narrow = build_catalog_kernel_state(COSMO, params, _catalog())
+        # A floor set after the helper's first call compiles a new program.
+        direct = log_catalog_prior_vmap(z, row, COSMO, params, _catalog())
+        np.testing.assert_allclose(
+            direct,
+            eval_log_catalog_prior_state_vmap(z, row, narrow, _catalog()),
+            rtol=1e-10,
+        )
+    assert float(narrow.sig_eff[1, 0]) == 1e-5
+    assert float(direct[0]) < float(wide[0]) - 10.0
 
 
 def test_each_occupied_row_is_a_unit_mass_redshift_density():
