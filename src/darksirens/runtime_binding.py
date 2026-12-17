@@ -37,6 +37,7 @@ from darksirens.catalog.completeness import (
     build_pooled_count_ratio_cache,
 )
 from darksirens.catalog.geometry import ang2pix_ring
+from darksirens.catalog.host_draws import HostDraws, build_host_draws
 from darksirens.catalog.redshift import (
     _ZMAX,
     PinnedCatalogKernel,
@@ -71,6 +72,7 @@ from darksirens.likelihood.hierarchical import (
     dark_siren_log_likelihood,
     spectral_siren_log_likelihood,
 )
+from darksirens.likelihood.host_sum import HostSum
 from darksirens.population import ensure_pairing_grid_covers, get_model
 from darksirens.selection.catalog_nz import (
     CatalogNz,
@@ -602,6 +604,10 @@ class BoundAnalysis:
     model_operands: Any = None
     # The form of the selection Monte-Carlo term (selection_log_correction).
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION
+    # Opt-in host-sum PE estimator (likelihood.host_sum.HostSum).
+    host_sum: Any = None
+    # The host sum's frozen draws, a data operand: (z, log_w, row), each (n_events, n_draw).
+    host_draws: Any = None
     # Opt-in tabulated selection integral (selection.log_mu_table.LogMuTable).
     log_mu_table: Any = None
     # The catalog n(z) of selection_redshift_prior="catalog_nz"; None otherwise.
@@ -712,9 +718,12 @@ class BoundAnalysis:
         # the traced program, is exactly the unpinned one.
         if self.kernel_pin is not None:
             operands += (self.kernel_pin,)
-        if self._traced_operands is not None:
-            return self._log_likelihood(*operands, model_operands=self._traced_operands)
-        return self._log_likelihood(*operands)
+        return self._log_likelihood(*operands, **self._optional_operands())
+
+    def _optional_operands(self) -> dict:
+        """Return the keyword data operands of the jitted likelihood that this binding has."""
+        optional = {"model_operands": self._traced_operands, "host_draws": self.host_draws}
+        return {name: value for name, value in optional.items() if value is not None}
 
     def _require_inside_log_mu_table(self, theta):
         """Check that a concrete ``theta`` lies inside the bound log mu table.
@@ -779,9 +788,7 @@ class BoundAnalysis:
         )
         if self.kernel_pin is not None:
             operands += (self.kernel_pin,)
-        if self._traced_operands is not None:
-            return fn(*operands, model_operands=self._traced_operands)
-        return fn(*operands)
+        return fn(*operands, **self._optional_operands())
 
     def as_pytree_callable(self):
         """This binding's log-likelihood as a pytree callable: data as leaves, not constants.
@@ -809,11 +816,14 @@ class BoundAnalysis:
         ambient = tuple(resolve() for resolve, _ in _AMBIENT_JIT_CHANNELS)
 
         def _evaluate_operands(gw_pe, gw_selection, catalog, observed_density_cache, kernel_pin,
-                               distance_table, ambient_extras, model_operands, theta):
+                               distance_table, ambient_extras, model_operands, host_draws, theta):
             args = (jnp.asarray(theta), gw_pe, gw_selection, catalog, observed_density_cache)
             if kernel_pin is not None:
                 args += (kernel_pin,)
             extra = {} if model_operands is None else {"model_operands": model_operands}
+            # The host sum's draws when the binding has them
+            if host_draws is not None:
+                extra["host_draws"] = host_draws
             return jitted(
                 *args, distance_table=distance_table, _ambient_extras=ambient_extras, **extra
             )
@@ -828,6 +838,7 @@ class BoundAnalysis:
             table,
             ambient,
             self._traced_operands,
+            self.host_draws,
         )
 
     def _evaluate(
@@ -840,6 +851,7 @@ class BoundAnalysis:
         kernel_pin=None,
         model_operands=None,
         return_diagnostics=False,
+        host_draws=None,
     ):
         """Evaluate at ``theta`` with the data operands passed explicitly.
 
@@ -975,6 +987,14 @@ class BoundAnalysis:
                 self.n_draw,
                 empty_policy=self.analysis.redshift.empty_policy,
                 **ordinary_common,
+                **(
+                    {}
+                    if self.host_sum is None
+                    else dict(
+                        host_draws=host_draws,
+                        host_kde_bandwidth=self.host_sum.bandwidth,
+                    )
+                ),
             )
 
         raise TypeError(f"unsupported analysis redshift type {type(self.analysis.redshift)!r}")
@@ -1041,10 +1061,11 @@ def _jit_log_likelihood(bound: BoundAnalysis):
         kernel_pin=None,
         distance_table=None,
         model_operands=None,
+        host_draws=None,
     ):
         return bound._evaluate(
             theta, gw_pe, gw_selection, catalog, observed_density_cache, kernel_pin,
-            model_operands,
+            model_operands, host_draws=host_draws,
         )
 
     return log_likelihood
@@ -1067,10 +1088,11 @@ def _jit_log_likelihood_diagnostics(bound: BoundAnalysis):
         kernel_pin=None,
         distance_table=None,
         model_operands=None,
+        host_draws=None,
     ):
         return bound._evaluate(
             theta, gw_pe, gw_selection, catalog, observed_density_cache, kernel_pin,
-            model_operands, return_diagnostics=True,
+            model_operands, return_diagnostics=True, host_draws=host_draws,
         )
 
     return log_likelihood_diagnostics
@@ -2048,6 +2070,107 @@ def _warn_kernel_wider_than_nz_bins(analysis, nz) -> None:
         )
 
 
+def _sampled_cosmology_bounds(analysis) -> dict[str, tuple[float, float]]:
+    """Return the prior range of H0, Om0, w0, and wa.
+
+    Parameters
+    ----------
+    analysis : Analysis
+        Analysis whose parameter plan holds the ranges.
+
+    Returns
+    -------
+    dict
+        Range ``(lo, hi)`` of each parameter, with ``lo == hi`` for a fixed one.
+    """
+    plan = analysis.parameters
+    bounds = {name: (float(v), float(v)) for name, v in plan.fixed_cosmology}
+    for label, lo, hi in zip(plan.labels, plan.lower, plan.upper):
+        if label in _COSMOLOGY_ORDER:
+            bounds[label] = (float(lo), float(hi))
+    missing = [name for name in _COSMOLOGY_ORDER if name not in bounds]
+    if missing:
+        raise RuntimeError(f"cosmology bounds missing for {missing}")
+    return bounds
+
+
+def _bind_host_sum(analysis, host_sum, events, views, compute_dtype):
+    """Check a host-sum request and return its draws.
+
+    Parameters
+    ----------
+    analysis : Analysis
+        Analysis being bound.
+    host_sum : HostSum
+        Settings of the host sum.
+    events : PE store
+        PE samples of all events.
+    views : catalog views
+        Catalog rows read by the analysis and the row of each PE sample.
+    compute_dtype : str or None
+        Resolved reduced precision, which must be ``None``.
+
+    Returns
+    -------
+    z, log_w, row : array, shape (n_events, n_draw)
+        Redshift, log weight, and catalog row of each draw.
+
+    Raises
+    ------
+    TypeError
+        If ``host_sum`` or its ``draws`` has the wrong type.
+    ValueError
+        If the analysis is not supported or the draws have the wrong shape.
+    """
+    if not isinstance(host_sum, HostSum):
+        raise TypeError("host_sum must be a darksirens.likelihood.host_sum.HostSum")
+    if not isinstance(analysis.redshift, CompleteCatalogRedshift):
+        raise ValueError(
+            "the host-sum PE estimator applies to complete-catalog analyses only: "
+            "it replaces the catalog prior by a sum over catalogued hosts, which "
+            "has no missing-host term"
+        )
+    if analysis.angular_model != "isotropic" or compute_dtype is not None:
+        raise ValueError(
+            "the host-sum PE estimator supports the isotropic float64 program only"
+        )
+    draws = host_sum.draws
+    if draws is not None and not isinstance(draws, HostDraws):
+        raise TypeError(
+            "HostSum.draws must be a darksirens.catalog.host_draws.HostDraws, "
+            f"got {type(draws).__name__}"
+        )
+    n_events, nsamp = int(events.n_events), int(events.nsamp)
+    if draws is None:
+        horizons = dict(analysis.parameters.z_horizons)
+        draws = build_host_draws(
+            views.catalog.zgals,
+            views.catalog.wgals,
+            views.catalog.ngals,
+            views.pe_sample_to_row,
+            events.columns["dL"],
+            _sampled_cosmology_bounds(analysis),
+            n_events,
+            nsamp,
+            n_draw=host_sum.n_draw,
+            z_max=horizons.get("pop_z_horizon"),
+            seed=host_sum.seed,
+            prior_wt=events.prior_wt,
+        )
+    z = np.asarray(draws.z, dtype=np.float64)
+    log_w = np.asarray(draws.log_w, dtype=np.float64)
+    row = np.asarray(draws.row)
+    if z.shape != (n_events, host_sum.n_draw) or log_w.shape != z.shape or row.shape != z.shape:
+        raise ValueError(
+            f"host draws must be ({n_events}, {host_sum.n_draw}) arrays, got "
+            f"{z.shape}, {log_w.shape}, and {row.shape}"
+        )
+    n_rows = int(np.shape(views.catalog.ngals)[0])
+    if not np.issubdtype(row.dtype, np.integer) or row.min() < 0 or row.max() >= n_rows:
+        raise ValueError(f"host draw rows must be integers in [0, {n_rows})")
+    return jnp.asarray(z), jnp.asarray(log_w), jnp.asarray(row, dtype=jnp.int32)
+
+
 def bind_analysis(
     analysis: Analysis,
     *,
@@ -2059,6 +2182,7 @@ def bind_analysis(
     pe_event_block: int | None = None,
     compute_dtype: str | None = None,
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION,
+    host_sum: HostSum | None = None,
     log_mu_table: LogMuTable | str | os.PathLike | None = None,
 ) -> BoundAnalysis:
     """Bind an analysis to its GW stores and return the jitted log-likelihood.
@@ -2084,6 +2208,12 @@ def bind_analysis(
     ``"none"`` (default), ``"farr"`` or ``"heinzel_vitale"``
     (:func:`darksirens.selection.gw.selection_log_correction`); anything else
     raises ``ValueError``.
+
+    ``host_sum`` is opt-in: a :class:`~darksirens.likelihood.host_sum.HostSum`
+    evaluates each event's evidence as an average over catalog hosts, drawn
+    once here, instead of over its PE samples. It applies to complete-catalog
+    analyses with the isotropic float64 program; anything else raises
+    ``ValueError``.
 
     ``log_mu_table`` is opt-in: a
     :class:`~darksirens.selection.log_mu_table.LogMuTable` or the path of a
@@ -2162,6 +2292,7 @@ def bind_analysis(
     warn_pair_cosmology(events, injections)
 
     model_operands = None
+    views = None
     lowp = {}
     if events.n_events < 1 or events.nsamp < 1:
         raise ValueError("events store must contain at least one event and sample")
@@ -2285,6 +2416,9 @@ def bind_analysis(
             }
         z_depth = catalog_store.z_depth
 
+    host_draws = None
+    if host_sum is not None:
+        host_draws = _bind_host_sum(analysis, host_sum, events, views, compute_dtype)
     kernel_pin = (
         None if catalog is None else _build_kernel_pin(analysis, catalog, z_depth)
     )
@@ -2320,6 +2454,8 @@ def bind_analysis(
         sel_batch_size=sel_batch_size,
         pe_event_block=pe_event_block,
         kernel_pin=kernel_pin,
+        host_sum=host_sum,
+        host_draws=host_draws,
         log_mu_table=log_mu_table,
         selection_nz=selection_nz,
         **lowp,
