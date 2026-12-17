@@ -176,7 +176,7 @@ def _read(f, name):
     ValueError
         If the file has no such dataset.
     """
-    if name not in f:
+    if not isinstance(f.get(name), h5py.Dataset):
         raise ValueError(f"no dataset {name!r}")
     return f[name][()]
 
@@ -197,8 +197,9 @@ def load_log_mu_table(path) -> LogMuTable:
     Raises
     ------
     ValueError
-        If the file's ``format_version`` is missing or unknown, a dataset is
-        missing, or the stored table is invalid (see :class:`LogMuTable`).
+        If the file's ``format_version`` is missing or unknown, a dataset or
+        attribute is missing or malformed, there are node arrays beyond the
+        labels, or the stored table is invalid (see :class:`LogMuTable`).
     """
     try:
         with h5py.File(path, "r") as f:
@@ -211,14 +212,18 @@ def load_log_mu_table(path) -> LogMuTable:
                 s.decode() if isinstance(s, bytes) else str(s) for s in _read(f, "labels")
             )
             nodes = tuple(_read(f, f"nodes/{i}") for i in range(len(labels)))
+            if len(f["nodes"]) != len(nodes):
+                raise ValueError(f"{len(labels)} axis labels but {len(f['nodes'])} node arrays")
             log_mu = _read(f, "log_mu")
             log_mu_err = _read(f, "log_mu_err")
             if "interp_err" not in f.attrs or "fixed" not in f.attrs:
                 raise ValueError("the attributes interp_err and fixed are required")
             interp_err = f.attrs["interp_err"]
             fixed = json.loads(f.attrs["fixed"])
+            if not isinstance(fixed, dict):
+                raise ValueError("fixed must be a JSON object")
         return LogMuTable(labels, nodes, log_mu, log_mu_err, interp_err, fixed)
-    except ValueError as exc:
+    except (TypeError, ValueError) as exc:
         raise ValueError(f"log mu table {str(path)!r}: {exc}") from None
 
 

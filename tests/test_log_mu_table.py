@@ -81,16 +81,25 @@ def test_round_trip_and_interpolation(tmp_path):
         ("log_mu", nan_log_mu, "log_mu must be finite"),
         ("nodes/0", H0_NODES[::-1], "must strictly increase"),
         ("log_mu", None, "no dataset 'log_mu'"),
+        ("log_mu", {}, "no dataset 'log_mu'"),
+        ("nodes/1", H0_NODES, "1 axis labels but 2 node arrays"),
+        ("interp_err", None, "interp_err and fixed are required"),
+        ("interp_err", np.zeros(2), ""),
+        ("fixed", None, "interp_err and fixed are required"),
+        ("fixed", "[]", "must be a JSON object"),
+        ("fixed", '{"Om0": null}', ""),
+        ("fixed", '{"Om0": {"value": 0.3}}', ""),
     ):
         save_log_mu_table(path, table)
         with h5py.File(path, "a") as f:
-            if name == "format_version":
-                f.attrs[name] = value
-            else:
-                del f[name]
-                if value is not None:
-                    f[name] = value
-        with pytest.raises(ValueError, match=match):
+            where = f.attrs if name in f.attrs else f
+            if name in where:
+                del where[name]
+            if isinstance(value, dict):
+                f.create_group(name)
+            elif value is not None:
+                where[name] = value
+        with pytest.raises(ValueError, match=f"log mu table .*log_mu.h5': .*{match}"):
             load_log_mu_table(path)
 
 
