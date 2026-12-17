@@ -109,7 +109,7 @@ def build_log_mu_table(
     )
     order = [labels.index(label) for label in plan.labels]
 
-    def log_mu_at(point):
+    def injection_log_mu_at(point):
         """Return the log mu and N_eff at a point in the sampled parameter space."""
         found = bound.diagnostics(np.array([point[i] for i in order]))
         log_mu, n_eff = float(found.log_mu), float(found.n_eff)
@@ -127,7 +127,7 @@ def build_log_mu_table(
     )
     log_mu, n_eff = np.zeros(shape), np.zeros(shape)
     for index in np.ndindex(shape):
-        log_mu[index], n_eff[index] = log_mu_at([axis[i] for axis, i in zip(axes, index)])
+        log_mu[index], n_eff[index] = injection_log_mu_at([axis[i] for axis, i in zip(axes, index)])
     table = replace(table, log_mu=log_mu, log_mu_err=1.0 / np.sqrt(n_eff))
 
     # Find the worst interpolation error at the centers of n_check cells drawn without replacement.
@@ -138,7 +138,7 @@ def build_log_mu_table(
     worst = 0.0
     for index in zip(*np.unravel_index(drawn, cells)):
         center = [0.5 * (axis[i] + axis[i + 1]) for axis, i in zip(axes, index)]
-        worst = max(worst, abs(float(interpolate(center)[0]) - log_mu_at(center)[0]))
+        worst = max(worst, abs(float(interpolate(center)[0]) - injection_log_mu_at(center)[0]))
     return replace(table, interp_err=worst)
 
 
