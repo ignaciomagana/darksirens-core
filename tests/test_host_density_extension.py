@@ -161,8 +161,30 @@ def test_volume_model_is_exact_spectral_wrapper_and_states_are_separate():
     assert redshift.aux_calls == 1
     assert redshift.aux_state is auxiliary_state
 
-    # A horizon of the base analysis reaches the target's likelihood.
+    # A horizon reaches the wrapper exactly, and the compiled target to rounding.
     horizon = dict(selection_z_horizon=0.105)
+    cut = _direct_spectral(base, pe, selection, nsamp, nsel, **horizon)
+    wrapped = host_density_log_likelihood(
+        CosmologyParameters(67.74, 0.3075, -1.0, 0.0),
+        np.asarray(base.parameters.fixed_population),
+        np.empty(0),
+        pe,
+        None,
+        selection,
+        None,
+        1,
+        nsamp,
+        float(nsel),
+        redshift_model=VolumeRedshiftModel(),
+        pop_model=base.population.model_name,
+        shared_beta=base.population.shared_beta,
+        shared_spin=base.population.shared_spin,
+        shared_gamma=base.population.shared_gamma,
+        selection_neff_soft_guard=True,
+        max_likelihood_variance=MAX_VAR,
+        **horizon,
+    )
+    np.testing.assert_array_equal(np.asarray(wrapped), np.asarray(cut))
     target = make_host_density_target(
         _base_analysis(**horizon),
         redshift_model=VolumeRedshiftModel(),
@@ -176,8 +198,9 @@ def test_volume_model_is_exact_spectral_wrapper_and_states_are_separate():
         selection_neff_soft_guard=True,
         max_likelihood_variance=MAX_VAR,
     )
-    cut = _direct_spectral(base, pe, selection, nsamp, nsel, **horizon)
-    np.testing.assert_array_equal(np.asarray(target.log_likelihood(np.empty(0))), np.asarray(cut))
+    np.testing.assert_allclose(
+        np.asarray(target.log_likelihood(np.empty(0))), np.asarray(cut), rtol=1e-12
+    )
     assert float(cut) != float(expected)
 
 
