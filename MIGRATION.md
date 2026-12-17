@@ -1835,6 +1835,19 @@ one validation run that way.
   fingerprint; `tests/test_public_infer.py` (the default and an explicit value
   reach the sampler options).
 
+### Host-sum event evidences `host_sum` (opt-in, default unchanged)
+
+`bind_analysis`, `ds.infer`, and `ds.log_likelihood` take `host_sum=`, a `HostSum`
+(`darksirens.likelihood.host_sum`).
+
+- **What changes.** With it, the event evidences of a complete-catalog analysis are
+  averages over catalog hosts drawn at bind time, not over PE samples. The
+  selection term is unchanged. Binding refuses every other analysis, an
+  anisotropic angular model, and `compute_dtype="float32"`.
+- **Unchanged.** Every run without it, including its run fingerprint, whose
+  `host_sum` entry appears only when it is set.
+- **Tests.** `tests/test_host_sum.py`.
+
 ### Tabulated selection integral `log_mu_table` (opt-in, default unchanged)
 
 `bind_analysis`, `ds.infer`, and `ds.log_likelihood` take `log_mu_table=`, a
