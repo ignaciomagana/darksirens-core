@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 import darksirens.inference.dynesty_diagnostics as diag
 
@@ -248,3 +249,40 @@ def test_start_and_stop_use_frozen_daemon_and_join_timeout(
     session.stop()
     assert event.set_called is True
     assert made[0].join_timeout == 120
+
+
+def test_overwrite_keeps_one_plot_pair(monkeypatch, tmp_path):
+    records = []
+    _install_plotting(monkeypatch, records)
+    session = diag.DynestyDiagnosticsSession(
+        _Sampler(_Results(n=3)), ["x", "y"], str(tmp_path), overwrite=True
+    )
+    session.write_once()
+    session.write_once()
+    saves = [item[2] for item in records if item[0] == "savefig"]
+    assert saves == [
+        str(tmp_path / "runplot.pdf"),
+        str(tmp_path / "traceplot.pdf"),
+    ] * 2
+
+
+def test_start_reads_interval_and_overwrite_options(monkeypatch):
+    started = []
+    monkeypatch.setattr(
+        diag.DynestyDiagnosticsSession, "start", lambda self: started.append(self) or self
+    )
+    default = diag.start_dynesty_diagnostics(_Sampler(), ["x"], SimpleNamespace())
+    assert (default.interval_seconds, default.overwrite) == (600, False)
+    custom = diag.start_dynesty_diagnostics(
+        _Sampler(), ["x"],
+        SimpleNamespace(dynesty_diagnostics_interval=3600, dynesty_diagnostics_overwrite=True),
+    )
+    assert (custom.interval_seconds, custom.overwrite) == (3600.0, True)
+
+
+@pytest.mark.parametrize("interval", [0, -5.0])
+def test_start_refuses_a_non_positive_interval(interval):
+    with pytest.raises(ValueError, match="dynesty_diagnostics_interval must be > 0"):
+        diag.start_dynesty_diagnostics(
+            _Sampler(), ["x"], SimpleNamespace(dynesty_diagnostics_interval=interval)
+        )

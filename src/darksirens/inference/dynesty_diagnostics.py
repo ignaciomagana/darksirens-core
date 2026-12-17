@@ -37,16 +37,22 @@ def _load_plotting():
 class DynestyDiagnosticsSession:
     """Manage the frozen ten-minute Dynesty plotting daemon."""
 
-    def __init__(self, sampler, labels, out_dir, *, interval_seconds=600):
+    def __init__(self, sampler, labels, out_dir, *, interval_seconds=600, overwrite=False):
         self.sampler = sampler
         self.labels = labels
         self.out_dir = out_dir
         self.interval_seconds = interval_seconds
+        # True: one runplot.pdf / traceplot.pdf, replaced each interval;
+        # False: a numbered pair per interval.
+        self.overwrite = bool(overwrite)
         self._diag_index = 0
         self._stop_diag = threading.Event()
         self._thread = None
         self._dyplot = None
         self._plt = None
+
+    def _name(self, kind, idx):
+        return f"{kind}.pdf" if self.overwrite else f"{kind}_{idx:04d}.pdf"
 
     def _ensure_plotting(self):
         if self._dyplot is None or self._plt is None:
@@ -78,7 +84,7 @@ class DynestyDiagnosticsSession:
                 label_kwargs={"fontsize": 10},
             )
             fig.savefig(
-                os.path.join(self.out_dir, f"runplot_{idx:04d}.pdf"),
+                os.path.join(self.out_dir, self._name("runplot", idx)),
                 bbox_inches="tight",
             )
             self._plt.close(fig)
@@ -93,7 +99,7 @@ class DynestyDiagnosticsSession:
                 title_kwargs={"fontsize": 8},
             )
             fig.savefig(
-                os.path.join(self.out_dir, f"traceplot_{idx:04d}.pdf"),
+                os.path.join(self.out_dir, self._name("traceplot", idx)),
                 bbox_inches="tight",
             )
             self._plt.close(fig)
@@ -141,12 +147,22 @@ class DynestyDiagnosticsSession:
 
 
 def start_dynesty_diagnostics(sampler, labels, opts):
-    """Create and start the frozen periodic diagnostics session."""
+    """Create and start the periodic diagnostics session.
+
+    ``opts.dynesty_diagnostics_interval`` (seconds, default 600) sets the
+    refresh period and ``opts.dynesty_diagnostics_overwrite`` (default False)
+    keeps one plot pair instead of a numbered pair per refresh.
+    """
+    interval = getattr(opts, "dynesty_diagnostics_interval", None)
+    interval = 600 if interval is None else float(interval)
+    if not interval > 0.0:
+        raise ValueError(f"dynesty_diagnostics_interval must be > 0, got {interval}")
     return DynestyDiagnosticsSession(
         sampler,
         labels,
         dynesty_diagnostics_dir(opts),
-        interval_seconds=600,
+        interval_seconds=interval,
+        overwrite=bool(getattr(opts, "dynesty_diagnostics_overwrite", False)),
     ).start()
 
 

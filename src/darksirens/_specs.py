@@ -18,6 +18,7 @@ from ._cosmology_support import GRID_SUPPORT
 
 ParameterValue: TypeAlias = float | tuple[float, float]
 FixedValues: TypeAlias = tuple[tuple[str, float], ...]
+PriorBounds: TypeAlias = tuple[tuple[str, tuple[float, float]], ...]
 
 _COSMOLOGY_ORDER = ("H0", "Om0", "w0", "wa")
 _GWTC5_PUBLIC_MODEL = "gwtc5_fiducial_bpl2peaks"
@@ -139,6 +140,38 @@ def _nonpositive_hubble_constant(value: ParameterValue) -> str | None:
     return None
 
 
+def _population_prior_bounds(priors) -> PriorBounds:
+    """Normalize a ``Population(priors={parameter: (lower, upper)})`` mapping.
+
+    Returns ``(key, (lower, upper))`` pairs sorted by key. Keys are checked
+    against the model's parameters later, in ``ds.model``.
+    """
+    items = priors.items() if isinstance(priors, Mapping) else priors
+    out: dict[str, tuple[float, float]] = {}
+    for item in items:
+        try:
+            key, bounds = item
+            lo, hi = bounds
+        except (TypeError, ValueError) as exc:
+            raise TypeError(
+                "population priors must be a mapping {parameter: (lower, upper)}"
+            ) from exc
+        if not isinstance(key, str) or not key:
+            raise TypeError(
+                f"population prior parameter names must be non-empty strings, got {key!r}"
+            )
+        if key in out:
+            raise ValueError(f"population parameter {key!r} has two priors")
+        lo = fixed_scalar(f"population prior lower bound for {key!r}", lo)
+        hi = fixed_scalar(f"population prior upper bound for {key!r}", hi)
+        if not lo < hi:
+            raise ValueError(
+                f"population prior for {key!r} needs lower < upper, got ({lo}, {hi})"
+            )
+        out[key] = (lo, hi)
+    return tuple(sorted(out.items()))
+
+
 def _outside_distance_grid(name: str, value: ParameterValue) -> str | None:
     """Describe an axis the tabulated distance grid cannot represent.
 
@@ -251,6 +284,10 @@ class Population:
     parameter fixes the whole population at those values. ``is_fixed`` and
     ``fiducial_set`` describe the presets only, so both are false/``None``
     for a mapping.
+
+    ``priors={parameter: (lower, upper), ...}`` replaces the uniform prior
+    bounds of the named sampled parameters (same keys as ``fixed``). Only
+    parameters with a uniform prior accept an override.
     """
 
     name: str
@@ -258,6 +295,7 @@ class Population:
     shared_beta: bool = True
     shared_spin: bool = True
     shared_gamma: bool = True
+    priors: Mapping[str, tuple[float, float]] | PriorBounds | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.strip():
@@ -267,6 +305,11 @@ class Population:
         for field in ("shared_beta", "shared_spin", "shared_gamma"):
             if not isinstance(getattr(self, field), bool):
                 raise TypeError(f"{field} must be bool")
+
+        if self.priors is not None:
+            object.__setattr__(
+                self, "priors", _population_prior_bounds(self.priors) or None
+            )
 
         self._normalize_fixed()
         if self.name == _CURATED_BPL2G and self.fixed != "gwtc5":
@@ -313,6 +356,11 @@ class Population:
     def is_fixed(self) -> bool:
         """True for a fixed preset (the whole vector at a fiducial set)."""
         return self.fixed is not None and not isinstance(self.fixed, tuple)
+
+    @property
+    def prior_bounds(self) -> dict[str, tuple[float, float]]:
+        """Return the ``priors={parameter: (lower, upper)}`` mapping, empty if none."""
+        return dict(self.priors) if self.priors else {}
 
     @property
     def fixed_values(self) -> dict[str, float]:

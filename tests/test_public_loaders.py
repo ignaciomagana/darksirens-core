@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 
-def _write_catalog(path, *, with_depth=True):
+def _write_catalog(path, *, with_depth=True, pixel_ids=None):
     z = np.array([[0.30, 0.10, 100.0], [0.20, 100.0, 100.0]], dtype=np.float64)
     dz = np.array([[0.03, 0.01, 1.0], [0.02, 1.0, 1.0]], dtype=np.float64)
     w = np.array([[3.0, 1.0, 0.0], [2.0, 0.0, 0.0]], dtype=np.float64)
@@ -24,6 +24,8 @@ def _write_catalog(path, *, with_depth=True):
         f.create_dataset("dzgals", data=dz)
         f.create_dataset("wgals", data=w)
         f.create_dataset("ngals", data=ng)
+        if pixel_ids is not None:
+            f.create_dataset("pixel_ids", data=pixel_ids)
 
 
 def test_root_import_stays_light():
@@ -78,6 +80,24 @@ def test_load_catalog_optional_depth_and_raw_order(tmp_path):
     store = load_catalog(path, sort_rows_by_z=False)
     assert store.z_depth is None
     np.testing.assert_array_equal(store.catalog.zgals[0], [0.30, 0.10, 100.0])
+
+
+def test_load_catalog_pixel_subset_maps_rows_to_global_pixels(tmp_path):
+    from darksirens import load_catalog
+    from darksirens.catalog.compact import compact_catalog
+
+    path = tmp_path / "catalog.h5"
+    _write_catalog(path, pixel_ids=np.array([7, 40], dtype=np.int64))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # a subset is not a truncated sky
+        store = load_catalog(path)
+    np.testing.assert_array_equal(store.catalog.unique_pixels, [7, 40])
+    view = compact_catalog(store.catalog, np.array([40, 7, 40]))
+    np.testing.assert_array_equal(view.sample_to_row, [1, 0, 1])
+    for bad, match in (([7, 7], "duplicate"), ([7, 192], r"pixel_ids span \[7, 192\]")):
+        _write_catalog(path, pixel_ids=np.array(bad, dtype=np.int64))
+        with pytest.raises(ValueError, match=match):
+            load_catalog(path)
 
 
 def test_gw_facades_delegate_after_runtime_configuration(monkeypatch):
