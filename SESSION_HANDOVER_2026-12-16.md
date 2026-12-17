@@ -16,6 +16,26 @@ itself, read `memory_copy/MEMORY.md` first.
 
 All times are UTC. Nothing was cancelled for this hand-over; every job below keeps running.
 
+## ADDENDUM, 17 Dec 01:50 UTC: THE HOLDER JOB IS GONE AND ITS SUCCESSOR CANNOT START (read before section 2)
+
+- The holder 1854020 was cancelled on 17 Dec at 01:37:45 UTC (`sacct`: cancelled by the owner's user id). Its successor
+  1854687 is PENDING with the reason "Nodes required for job are DOWN, DRAINED or reserved": the node miko is in state
+  DRAIN since 15 Dec 22:27:51 UTC, reason `NHC: 1 Lingering CGroups`.
+- What lingers: the control group of the OLD holder, job 1851140 (cancelled 15 Dec 22:16 UTC), still holds one process
+  of root, pid 3379146 (`sleep 100000000`, started with that job on 8 Dec): Slurm's own placeholder of the job's extern
+  step. It is not ours and we cannot remove it. **Only the cluster's administrators can clear it and resume the node**
+  (the owner asks them). When the node is resumed, 1854687 starts by itself; do NOT submit another holder.
+- Until then the H100 is idle and section 2.2 is paused: the lensing chain `np_s1` was cut at 01:37 (it resumes from its
+  checkpoint), its driver `RR/run_real.sh` waits and retries every 10 minutes, the three DESI starters wait behind it.
+  Nothing is lost. The chains on the two Jetstream nodes (2.3, 2.4) are not affected.
+- Still alive ON miko, outside any Slurm job (they run in an ssh login scope): the lensing driver and its starter, the
+  three DESI starters, the home scripts of the node chains, `after_real_done.sh`, and the ring kernel's CPU redo (2.5;
+  12 threads, about 11 GB). If the administrators need the node empty, stop them by pid (all can be started again:
+  `bash F/restart_after_holder_2026-12-15.sh` and the command in 2.5); if the node is rebooted they die and are started
+  again the same way, and the home scripts must run on some host for the node chains to be pulled home
+  (`bash F/restart_home_scripts.sh` works on any host with the ssh keys).
+- Check: `scontrol show node miko | grep -E 'State|Reason'`, `squeue -u magana -p MIKO`, `nvidia-smi`.
+
 ## 0. Paths and names
 
     B  = /hildafs/projects/phy230054p/magana/darksirens-core-data          (data disk; nothing under it is in git)
