@@ -36,6 +36,46 @@ All times are UTC. Nothing was cancelled for this hand-over; every job below kee
   (`bash F/restart_home_scripts.sh` works on any host with the ssh keys).
 - Check: `scontrol show node miko | grep -E 'State|Reason'`, `squeue -u magana -p MIKO`, `nvidia-smi`.
 
+## ADDENDUM 2, 17 Dec 01:57 UTC: THE NEXT SESSION STARTS ON SIRIUS, NOT ON miko
+
+The owner is shutting the sessions on miko down (miko drains, see the addendum above) and starts the next session on
+SIRIUS. The session that wrote this note ran ON miko (in an ssh login scope, in no Slurm job); it has stopped its own
+watchers and ended. It stopped no Slurm job and none of the processes below. What changes for a session on SIRIUS:
+
+1. **What still runs on miko cannot be seen with `pgrep` from SIRIUS.** The three restart scripts
+   (`F/restart_after_holder_2026-12-15.sh`, `F/restart_home_scripts.sh`, `RR/restart_steps56.sh`) decide "already
+   running here" with `pgrep` or a pid file, which see only their own host: on SIRIUS they would say "restarted" for
+   everything. Every script takes a lock file on the shared disk (Lustre, mounted with `flock`, so a lock is honoured on
+   every host): a second copy exits at once and the first one goes on. So nothing is doubled, but TEST THE LOCKS FIRST;
+   it is the way to see from any host what is alive on miko:
+
+       for f in RR/run_real.lock RR/start_after_desi.lock RR/logs/after_real_done.lock \
+                F/cz_counts_run3/start_after_lensing.lock F/lf_counts_iso_run2/start_after_run3.lock \
+                F/prod_iso/start_after_lf_counts_iso_run2.lock F/lf_counts_iso/a100/home_watch.lock \
+                F/cz_counts_wide/a100/home_watch.lock F/lf_counts_wide/a100/home_watch.lock \
+                F/cz_counts_wide_run2/a100/home_watch.lock RR/gpu56/ring_cond_cpu_2026-12-16/run.lock; do
+         flock -n $f true && echo "FREE  $f" || echo "HELD  $f"; done       # with RR and F set as in section 0
+
+   HELD = its process is alive (on miko): leave it, start nothing. FREE = it runs nowhere: start it on SIRIUS with the
+   restart scripts (and the command of section 2.5 for the ring kernel's redo). At 01:55 UTC on 17 Dec all eleven were
+   HELD. They become FREE if miko is rebooted or cleaned by the administrators: test again after that.
+2. **`ssh miko` may be refused** while no job of ours runs there: then the processes on miko cannot be inspected or
+   stopped from SIRIUS; the lock test above and the age of the logs (`F/<name>/a100/home_watch*.log` get a line at least
+   every hour) are what is left.
+3. **Home scripts** (they pull the Jetstream chains home; section 2.3 and 2.4 name them with pids ON miko): if their
+   locks are FREE, start them on SIRIUS with `bash F/restart_home_scripts.sh`. NOT VERIFIED: that SIRIUS can open an ssh
+   connection to the Jetstream nodes; test one `bash F/lf_counts_iso/a100/status.sh` first. If it cannot, they must run
+   on a host that can (a login node, or miko once it is back). A chain that finishes with no home script alive stays
+   complete on its node until one runs.
+4. **GPU steps** go through `B/lensing_scope_2026-11-07/gpu_run.sh`, which works from any host of the cluster but needs
+   a RUNNING holder job on miko: there is none until the administrators resume the node (addendum above). Until then
+   the H100 chain order of section 2.2 waits; it needs no action from SIRIUS. `nvidia-smi` on SIRIUS says nothing about
+   the H100: use `squeue -p MIKO` and `tail RR/progress.txt`.
+5. **On SIRIUS** our work may use at most a quarter of the node (the owner's rule of 9 Nov: 96 CPUs, about 386 GB at
+   once); page and paper steps stay small (4 threads). No Slurm job on MIKO, as before.
+6. The pids in section 2 are pids on miko. The scratchpad of the old session (`/tmp/...` on miko) is not on SIRIUS;
+   nothing in it is needed. The repository, the data disk and the memory are on the shared disk: same paths.
+
 ## 0. Paths and names
 
     B  = /hildafs/projects/phy230054p/magana/darksirens-core-data          (data disk; nothing under it is in git)
