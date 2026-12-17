@@ -159,6 +159,16 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   HEALPix id, for a catalog file that holds a subset of pixels. The ids must
   be distinct integers in `[0, 12 * nside**2)`, or the load raises
   `ValueError`. Without the dataset row `r` is pixel `r`.
+- `model(..., selection_z_horizon=z, pop_z_horizon=z)` (default `None` for
+  both): `selection_z_horizon` is a detection horizon, `P_det(z) = 0` beyond
+  it, applied to the selection integral only. `pop_z_horizon` removes the
+  population beyond it from the PE numerator and the selection integral
+  alike. A sample's redshift is taken at the proposal cosmology. Both apply
+  to spectral, incomplete-catalog, and complete-catalog analyses and to a
+  host-density target built on a spectral one. Bright sirens and
+  `catalog_sky_weighting="field"` raise `ValueError`. A value that is not a
+  real number raises `TypeError`. Set horizons are recorded in
+  `ParameterPlan.z_horizons` and change the run fingerprint.
 - `model(..., kernel_pin="auto"|"off")` (default `"auto"`): an
   incomplete-catalog analysis that samples none of `Om0`, `w0`, `wa`, `delta`,
   `sigma_kde` (`H0` may be sampled) evaluates the per-galaxy catalog kernel

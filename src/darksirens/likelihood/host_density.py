@@ -193,6 +193,8 @@ def host_density_log_likelihood(
     max_likelihood_variance: float = DEFAULT_MAX_LIKELIHOOD_VARIANCE,
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION,
     return_diagnostics: bool = False,
+    selection_z_horizon: float | None = None,
+    pop_z_horizon: float | None = None,
 ):
     """Evaluate an external redshift model with the frozen ordinary reducer.
 
@@ -255,6 +257,8 @@ def host_density_log_likelihood(
         return_diagnostics=return_diagnostics,
         angular_model=angular_model,
         angular_params=angular_params,
+        selection_z_horizon=selection_z_horizon,
+        pop_z_horizon=pop_z_horizon,
     )
 
     auxiliary = jnp.asarray(
@@ -425,6 +429,7 @@ def make_host_density_target(
             max_likelihood_variance=max_likelihood_variance,
             selection_mc_correction=selection_mc_correction,
             return_diagnostics=False,
+            **dict(base_analysis.parameters.z_horizons),
         )
 
     n_theta = len(combined_plan.labels)
