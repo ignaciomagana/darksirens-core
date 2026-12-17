@@ -15,7 +15,10 @@ import darksirens as ds
 from darksirens import Population, model
 from darksirens.inference.guard_report import guard_report, selection_coverage
 from darksirens.inference.public import _prior_transform
-from darksirens.inference.run_fingerprint import likelihood_options_semantic
+from darksirens.inference.run_fingerprint import (
+    likelihood_options_semantic,
+    stated_likelihood_options,
+)
 from darksirens.runtime_binding import bind_analysis
 from darksirens.selection.log_mu_table import (
     LogMuTable,
@@ -227,7 +230,8 @@ def test_table_must_cover_every_sampled_parameter_and_the_prior():
         rest = {key: value for key, value in fixed.items() if key not in labels}
         with pytest.raises(ValueError, match=match):
             bind_analysis(spectral, events=events, log_mu_table=LogMuTable(
-                labels, nodes, grid, grid, 0.0, fixed=rest, settings=_table().settings
+                labels, nodes, grid, grid, 0.0, fixed=rest, settings=_table().settings,
+                injection_attrs=_table().injection_attrs,
             ))
     missing = {key: value for key, value in fixed.items() if key != "Om0"}
     for table_fixed, match in (
@@ -267,6 +271,10 @@ def test_table_must_cover_every_sampled_parameter_and_the_prior():
         bind_analysis(spectral, events=cut, log_mu_table=replace(
             _table(), injection_attrs={"far_threshold": 1.0}
         ))
+    with pytest.raises(ValueError, match="attributes of its injections"):
+        bind_analysis(
+            spectral, events=events, log_mu_table=replace(_table(), injection_attrs={})
+        )
     with pytest.raises(TypeError, match="must be a LogMuTable or the path"):
         bind_analysis(spectral, events=events, log_mu_table=3.0)
     with pytest.raises(ValueError, match="injections must be omitted"):
@@ -289,6 +297,9 @@ def test_table_enters_the_fingerprint(tmp_path):
     assert likelihood_options_semantic({"log_mu_table": path})["log_mu_table"] == entry
     plain = bind_analysis(_analysis("spectral"), events=events, injections=injections)
     assert "log_mu_table" not in likelihood_options_semantic(plain)
+    # A saved result states the table too, and nothing without one.
+    assert stated_likelihood_options(bound)["log_mu_table"] == entry
+    assert "log_mu_table" not in stated_likelihood_options(plain)
     for other in (
         _table(slope=-2.0), _table(err=2e-3), _table(interp_err=0.06),
         replace(_table(), labels=("H1",)), replace(_table(), settings={}),
@@ -323,6 +334,7 @@ def test_table_axes_can_be_any_parameter_of_the_analysis():
     table = LogMuTable(
         labels=labels, nodes=nodes, log_mu=log_mu, log_mu_err=np.zeros_like(log_mu),
         interp_err=0.0, fixed=rest, settings=log_mu_table_settings(analysis),
+        injection_attrs={"campaign": "fixture"},
     )
     # An axis or a fixed value may be given by the parameter's ASCII name.
     named = replace(table, labels=("H0", "PL.alpha", "Om0", "w0", LABELS[0]))

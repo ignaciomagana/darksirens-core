@@ -1722,7 +1722,7 @@ def _resolve_log_mu_table(analysis, table) -> LogMuTable:
         fixed value is not a parameter of the analysis, a parameter the
         analysis holds fixed is not an axis and is missing from the table's
         fixed values or differs from them, the table records no settings or
-        others than the analysis's, or the table does not span the prior.
+        others than the analysis's, the table records no injection attributes, or the table does not span the prior.
     """
     if isinstance(table, (str, os.PathLike)):
         table = load_log_mu_table(table)
@@ -1742,6 +1742,12 @@ def _resolve_log_mu_table(analysis, table) -> LogMuTable:
         raise ValueError(
             "the log mu table does not record the settings it was built for; build it "
             "with build_log_mu_table or set settings=log_mu_table_settings(analysis)"
+        )
+    if not table.injection_attrs:
+        raise ValueError(
+            "the log mu table does not record the attributes of its injections, which "
+            "are checked against the events; build it with build_log_mu_table or set "
+            "injection_attrs"
         )
     differ = settings_differences(table.settings, log_mu_table_settings(analysis))
     if differ:

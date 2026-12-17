@@ -863,8 +863,8 @@ def infer(
             )
         if log_mu_table is not None:
             raise TypeError(
-                "log_mu_table must be omitted for an InferenceTarget; build the "
-                "target's likelihood with it instead"
+                "log_mu_table must be omitted for an InferenceTarget, which does not "
+                "support it"
             )
         sampler = _resolve_sampler(sampler, plan)
         if len(plan.labels):

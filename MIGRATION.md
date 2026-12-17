@@ -1847,8 +1847,9 @@ by `save_log_mu_table` (format `darksirens-log-mu-table-1.0`).
   instead of summed over the injections, which must be omitted. The guards and
   `selection_mc_correction` read that `N_eff`. Binding refuses bright and
   field-weighted analyses and a table that lacks a sampled axis, does not span
-  the prior, does not record a fixed value of the analysis in `fixed`, or was
-  built for other `settings`.
+  the prior, does not record a fixed value of the analysis in `fixed`, records no
+  `injection_attrs`, or was built for other `settings`. A saved result's
+  `likelihood_options` states the table as the fingerprint does.
 - **Signatures.** `injections` is now optional in `bind_analysis` and
   `ds.log_likelihood`. It is still required without a table.
 - **Unchanged.** Every run without a table: the likelihood, the guard report, and

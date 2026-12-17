@@ -495,7 +495,10 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   samplers' route through `as_pytree_callable`, gives `-inf`. A table with
   more than 4 axes warns when it is bound. The table's errors give
   `N_eff = 1 / (interp(log_mu_err^2) + interp_err^2)`, which the guards and
-  `selection_mc_correction` read as they read an injection `N_eff`.
+  `selection_mc_correction` read as they read an injection `N_eff`. The
+  interpolation error `interp_err` therefore counts as Monte-Carlo error
+  there. A table must record its `injection_attrs`. A saved result's
+  `likelihood_options` states the table's digest.
   A table file (HDF5, `save_log_mu_table`) holds the datasets `labels`,
   `nodes/0`, `nodes/1`, ... (one per label), `log_mu`, and `log_mu_err`, and
   the attributes `format_version` (`darksirens-log-mu-table-1.0`),
