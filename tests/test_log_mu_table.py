@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import replace
 
 import h5py
@@ -71,6 +72,7 @@ def test_round_trip_and_interpolation(tmp_path):
     )
     with pytest.raises(ValueError, match="outside the log mu table"):
         fn([100.0])
+    assert [float(x) for x in jax.jit(fn)([100.0])] == [-np.inf, 0.0]
     nan_log_mu = table.log_mu.copy()
     nan_log_mu[1] = np.nan
     for name, value, match in (
@@ -98,6 +100,7 @@ def test_table_replaces_the_selection_sum(kind):
     Monte-Carlo term, gives -inf outside it when traced, and leaves the event terms unchanged."""
     events, injections = _stores()
     analysis = _analysis(kind)
+    assert SURVEY[kind].items() <= analysis.parameters.fixed_values().items()
     table = _table(kind)
     with_injections = bind_analysis(analysis, events=events, injections=injections)
     tabulated = bind_analysis(analysis, events=events, log_mu_table=table)
@@ -112,9 +115,11 @@ def test_table_replaces_the_selection_sum(kind):
     n = events.n_events
     events_sum = float(jnp.sum(d_tab.event_log_evidence))
     np.testing.assert_allclose(float(tabulated(theta)), events_sum - n * want_log_mu, rtol=1e-12)
-    with pytest.raises(ValueError, match="H0 = 90.0 is outside the log mu table"):
-        tabulated(np.array([90.0]))
-    # The placeholder injections hold no live draw, and injections cannot carry a table.
+    for fn in (tabulated, tabulated.diagnostics):
+        for H0 in (90.0, np.nan):
+            with pytest.raises(ValueError, match=f"H0 = {H0} is outside the log mu table"):
+                fn(np.array([H0]))
+    # The placeholder injections hold no live draw and injections cannot carry a table.
     assert float(replace(tabulated, log_mu_table=None)(theta)) == -np.inf
     with pytest.raises(ValueError, match="must carry no injections"):
         replace(with_injections, log_mu_table=table)
@@ -128,6 +133,10 @@ def test_table_replaces_the_selection_sum(kind):
         "sigma_log_mu": table.sigma_log_mu, "sigma_nats": n * table.sigma_log_mu
     }
     assert "selection_coverage" not in report and report["guarded"] == 0
+    accurate = replace(tabulated, log_mu_table=_table(kind, interp_err=0.005))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        guard_report(accurate, _prior_transform(plan), plan.labels, n_draws=2)
     if kind != "spectral":
         return
     # The table's error acts as N_eff: the Farr term reads it and the hard guard refuses it.
@@ -135,6 +144,10 @@ def test_table_replaces_the_selection_sum(kind):
     want_farr = events_sum - n * want_log_mu + n * (n + 3) / (2 * want_n_eff)
     np.testing.assert_allclose(float(farr(theta)), want_farr, rtol=1e-12)
     assert float(replace(tabulated, log_mu_table=_table(interp_err=0.2))(theta)) == -np.inf
+    # The soft guard penalizes it instead.
+    soft = replace(tabulated, selection_neff_soft_guard=True)
+    penalized = float(replace(soft, log_mu_table=_table(interp_err=0.2))(theta))
+    assert -np.inf < penalized < float(tabulated(theta)) - 1e3
     exact = replace(tabulated, log_mu_table=_table(err=0.0, interp_err=0.0))
     assert float(exact.diagnostics(theta).n_eff) == np.inf
     exact_farr = replace(farr, log_mu_table=exact.log_mu_table)
@@ -147,13 +160,21 @@ def test_table_replaces_the_selection_sum(kind):
     def traced(t):
         return tabulated(t)
 
-    for fn in (jax.jit(traced), tabulated.as_pytree_callable()):
+    for fn in (jax.jit(traced), tabulated.as_pytree_callable(), soft.as_pytree_callable()):
         for H0 in (90.0, 50.0, np.nan):
             assert float(fn(jnp.array([H0]))) == -np.inf
         for H0 in (theta[0], H0_NODES[0], H0_NODES[-1]):
             value = float(fn(jnp.array([H0])))
             assert np.isfinite(value)
             np.testing.assert_allclose(value, float(tabulated(np.array([H0]))), rtol=1e-12)
+    # The table's arrays are read from the pytree, not baked into the program.
+    at_node = jnp.array([H0_NODES[3]])
+    fn = farr.as_pytree_callable()
+    for array in (H0_NODES, table.log_mu, np.square(table.log_mu_err)):
+        changed = jax.tree_util.tree_map(
+            lambda x: 1.01 * x if np.array_equal(x, array) else x, fn
+        )
+        assert float(changed(at_node)) != float(fn(at_node))
 
 
 def test_table_must_cover_every_sampled_parameter_and_the_prior():
@@ -165,12 +186,10 @@ def test_table_must_cover_every_sampled_parameter_and_the_prior():
     sampled_pop = model(cosmology=COSMOLOGY, population=Population(MODEL))
     with pytest.raises(ValueError, match="no axis for the sampled parameter"):
         bind_analysis(sampled_pop, events=events, log_mu_table=_table())
-    narrow = LogMuTable(
-        labels=("H0",), nodes=(np.linspace(62.0, 78.0, 5),), log_mu=np.zeros(5),
-        log_mu_err=np.zeros(5), interp_err=0.0, fixed=fixed,
-    )
-    with pytest.raises(ValueError, match="does not span the prior"):
-        bind_analysis(spectral, events=events, log_mu_table=narrow)
+    for span in ((62.0, 85.0), (55.0, 78.0)):
+        narrow = replace(_table(), nodes=(np.linspace(*span, len(H0_NODES)),))
+        with pytest.raises(ValueError, match="does not span the prior"):
+            bind_analysis(spectral, events=events, log_mu_table=narrow)
     cp = ds.Counterpart(z=0.105, dz=0.02, pixel=0)
     bright = model(
         cosmology=COSMOLOGY, population=Population(MODEL, fixed=ALL_POP), counterparts=(cp,),
@@ -199,6 +218,7 @@ def test_table_must_cover_every_sampled_parameter_and_the_prior():
         (missing, "Om0: analysis 0.3075, table None"),
         (fixed | {"Om0": 0.3}, "Om0: analysis 0.3075, table 0.3"),
         (fixed | {"bogus": 1.0}, r"fixed values \['bogus'\] are not parameters"),
+        (fixed | {"PL.alpha": fixed[LABELS[1]]}, "fixed values .* name a parameter twice"),
     ):
         table = replace(_table(), fixed=table_fixed)
         with pytest.raises(ValueError, match=match):
@@ -207,6 +227,8 @@ def test_table_must_cover_every_sampled_parameter_and_the_prior():
         bind_analysis(spectral, events=events, log_mu_table=3.0)
     with pytest.raises(ValueError, match="injections must be omitted"):
         bind_analysis(spectral, events=events, injections=injections, log_mu_table=_table())
+    with pytest.raises(TypeError, match="with a log_mu_table requires events"):
+        ds.infer(spectral, log_mu_table=_table())
     with pytest.raises(ValueError, match="injections must be omitted"):
         ds.log_likelihood(spectral, events=events, injections=injections, log_mu_table=_table())
 

@@ -244,13 +244,37 @@ def save_log_mu_table(path, table: LogMuTable) -> None:
         f.create_dataset("log_mu_err", data=table.log_mu_err)
 
 
-def make_log_mu_interpolator(table: LogMuTable):
+def log_mu_table_arrays(table: LogMuTable) -> dict:
+    """Return the arrays the interpolator reads, as a pytree of JAX arrays.
+
+    Parameters
+    ----------
+    table : LogMuTable
+        Table to interpolate.
+
+    Returns
+    -------
+    dict
+        ``nodes`` (one array per axis), ``log_mu``, and ``var``, the
+        Monte-Carlo variance of ``log mu`` at every node.
+    """
+    return {
+        "nodes": tuple(jnp.asarray(n, dtype=jnp.float64) for n in table.nodes),
+        "log_mu": jnp.asarray(table.log_mu, dtype=jnp.float64),
+        "var": jnp.asarray(np.square(table.log_mu_err), dtype=jnp.float64),
+    }
+
+
+def make_log_mu_interpolator(table: LogMuTable, arrays: Mapping | None = None):
     """Build a jit-friendly multilinear interpolator of ``log mu`` and its ``N_eff``.
 
     Parameters
     ----------
     table : LogMuTable
         Table to interpolate.
+    arrays : mapping, optional
+        :func:`log_mu_table_arrays` of ``table``, passed by a jitted caller
+        that takes them as arguments.
 
     Returns
     -------
@@ -263,16 +287,15 @@ def make_log_mu_interpolator(table: LogMuTable):
         table or at NaN; under ``jax.jit`` it returns ``(-inf, 0)`` there,
         which every selection guard turns into a log-likelihood of ``-inf``.
     """
-    nodes = [jnp.asarray(n, dtype=jnp.float64) for n in table.nodes]
-    log_mu_grid = jnp.asarray(table.log_mu, dtype=jnp.float64)
-    var_grid = jnp.asarray(np.square(table.log_mu_err), dtype=jnp.float64)
+    arrays = log_mu_table_arrays(table) if arrays is None else arrays
+    nodes = arrays["nodes"]
     interp_var = table.interp_err ** 2
 
     def log_mu_at(values):
         check_inside_table(table, dict(zip(table.labels, values)))
         coords = [jnp.asarray(v, dtype=jnp.float64) for v in values]
-        log_mu = interpnd(coords, nodes, log_mu_grid, fill_value=-jnp.inf)
-        var = interpnd(coords, nodes, var_grid) + interp_var
+        log_mu = interpnd(coords, nodes, arrays["log_mu"], fill_value=-jnp.inf)
+        var = interpnd(coords, nodes, arrays["var"]) + interp_var
         positive = var > 0
         n_eff = jnp.where(positive, 1.0 / jnp.where(positive, var, 1.0), jnp.inf)
         return log_mu, jnp.where(jnp.isfinite(log_mu), n_eff, 0.0)
@@ -284,6 +307,7 @@ def make_plan_log_mu_fn(
     table: LogMuTable,
     sampled_labels: Sequence[str],
     fixed_values: Mapping[str, float],
+    arrays: Mapping | None = None,
 ):
     """Return a function that maps the sampled parameter vector to ``(log_mu, n_eff)``.
 
@@ -295,23 +319,17 @@ def make_plan_log_mu_fn(
         Label of each entry of ``theta``, in order.
     fixed_values : mapping of str to float
         Value of each parameter the analysis holds fixed.
+    arrays : mapping, optional
+        As in :func:`make_log_mu_interpolator`.
 
     Returns
     -------
     callable
         Function of the sampled vector ``theta`` returning ``(log_mu, n_eff)``
         (see :func:`make_log_mu_interpolator`).
-
-    Raises
-    ------
-    ValueError
-        If an axis of the table is not a parameter of the analysis.
     """
-    interp = make_log_mu_interpolator(table)
+    interp = make_log_mu_interpolator(table, arrays)
     index = {label: i for i, label in enumerate(sampled_labels)}
-    unknown = [label for label in table.labels if label not in index and label not in fixed_values]
-    if unknown:
-        raise ValueError(f"log mu table axes {unknown} are not parameters of the analysis")
     constants = {
         label: float(fixed_values[label]) for label in table.labels if label not in index
     }
@@ -417,12 +435,8 @@ __all__ = [
     "FORMAT_VERSION",
     "LogMuTable",
     "MAX_RECOMMENDED_AXES",
-    "check_axes_cover_sampled",
-    "check_inside_table",
     "load_log_mu_table",
     "log_mu_table_digest",
     "make_log_mu_interpolator",
-    "make_plan_log_mu_fn",
-    "prior_escapes",
     "save_log_mu_table",
 ]

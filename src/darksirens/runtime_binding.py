@@ -81,6 +81,7 @@ from darksirens.selection.log_mu_table import (
     check_axes_cover_sampled,
     check_inside_table,
     load_log_mu_table,
+    log_mu_table_arrays,
     make_plan_log_mu_fn,
     prior_escapes,
 )
@@ -588,6 +589,8 @@ class BoundAnalysis:
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION
     # Opt-in tabulated selection integral (selection.log_mu_table.LogMuTable).
     log_mu_table: Any = None
+    # model_operands, with the arrays of the log mu table when one is bound.
+    _traced_operands: Any = field(init=False, repr=False, compare=False)
     _log_likelihood: Any = field(init=False, repr=False, compare=False)
     # The settings a trace of the likelihood reads, as they were when the
     # binding was made (see _require_trace_settings).
@@ -632,6 +635,10 @@ class BoundAnalysis:
                 )
         if self.log_mu_table is not None:
             object.__setattr__(self, "log_mu_table", _require_log_mu_table(self))
+        operands = self.model_operands
+        if self.log_mu_table is not None:
+            operands = {**(operands or {}), "log_mu_table": log_mu_table_arrays(self.log_mu_table)}
+        object.__setattr__(self, "_traced_operands", operands)
         _require_column_dtype(self)
         # One jitted evaluation per binding, built here and reused by every
         # call. Evaluated eagerly, each call rebuilt the likelihood's Python
@@ -660,6 +667,7 @@ class BoundAnalysis:
         state = dict(self.__dict__)
         state.pop("_log_likelihood", None)
         state.pop("_diagnostics", None)
+        state.pop("_traced_operands", None)
         # Taken again on unpickling, in the process that traces the programs.
         state.pop("_trace_settings", None)
         return state
@@ -686,8 +694,8 @@ class BoundAnalysis:
         # the traced program, is exactly the unpinned one.
         if self.kernel_pin is not None:
             operands += (self.kernel_pin,)
-        if self.model_operands is not None:
-            return self._log_likelihood(*operands, model_operands=self.model_operands)
+        if self._traced_operands is not None:
+            return self._log_likelihood(*operands, model_operands=self._traced_operands)
         return self._log_likelihood(*operands)
 
     def _require_inside_log_mu_table(self, theta):
@@ -753,8 +761,8 @@ class BoundAnalysis:
         )
         if self.kernel_pin is not None:
             operands += (self.kernel_pin,)
-        if self.model_operands is not None:
-            return fn(*operands, model_operands=self.model_operands)
+        if self._traced_operands is not None:
+            return fn(*operands, model_operands=self._traced_operands)
         return fn(*operands)
 
     def as_pytree_callable(self):
@@ -772,6 +780,8 @@ class BoundAnalysis:
         over ``self`` would instead make every data array a constant of the
         caller's program (compile time and host memory grow with the data).
         The table and channels are snapshots: rebind after changing them.
+        Outside the span of a bound ``log_mu_table`` it gives ``-inf``, even at
+        a concrete ``theta``, where ``self(theta)`` raises ``ValueError``.
         """
         import jax
         from darksirens.cosmology.distances import _AMBIENT_JIT_CHANNELS, resolve_distance_table
@@ -799,7 +809,7 @@ class BoundAnalysis:
             self.kernel_pin,
             table,
             ambient,
-            self.model_operands,
+            self._traced_operands,
         )
 
     def _evaluate(
@@ -855,7 +865,7 @@ class BoundAnalysis:
         if self.log_mu_table is not None:
             plan = self.analysis.parameters
             ordinary_common["tabulated_selection"] = make_plan_log_mu_fn(
-                self.log_mu_table, plan.labels, plan.fixed_values()
+                self.log_mu_table, plan.labels, plan.fixed_values(), model_operands["log_mu_table"]
             )(jnp.asarray(theta, dtype=jnp.float64))
         if return_diagnostics:
             bright_common["return_diagnostics"] = True
@@ -1921,7 +1931,7 @@ def bind_analysis(
         if n_axes > MAX_RECOMMENDED_AXES:
             warnings.warn(
                 f"the log mu table has {n_axes} axes (more than {MAX_RECOMMENDED_AXES}): "
-                f"each likelihood call interpolates over {2**n_axes} grid corners and "
+                f"each likelihood call reads {2**n_axes} corners of two grids and "
                 "the interpolation error is hard to control in so many dimensions; "
                 "consider summing over the injections instead",
                 UserWarning,
