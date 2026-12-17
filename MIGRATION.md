@@ -1835,6 +1835,27 @@ one validation run that way.
   fingerprint; `tests/test_public_infer.py` (the default and an explicit value
   reach the sampler options).
 
+### Tabulated selection integral `log_mu_table` (opt-in, default unchanged)
+
+`bind_analysis`, `ds.infer`, and `ds.log_likelihood` take `log_mu_table=`, a
+`LogMuTable` (`darksirens.selection.log_mu_table`) or the path of a file written
+by `save_log_mu_table` (format `darksirens-log-mu-table-1.0`).
+`build_log_mu_table` (`darksirens.selection.log_mu_table_builder`) builds one from injections.
+
+- **What changes.** With a table, `log mu` and
+  `N_eff = 1 / (interp(log_mu_err^2) + interp_err^2)` are interpolated on its grid
+  instead of summed over the injections, which must be omitted. The guards and
+  `selection_mc_correction` read that `N_eff`. Binding refuses bright and
+  field-weighted analyses and a table that lacks a sampled axis, does not span
+  the prior, does not record a fixed value of the analysis in `fixed`, records no
+  `injection_attrs`, or was built for other `settings`. A saved result's
+  `likelihood_options` states the table as the fingerprint does.
+- **Signatures.** `injections` is now optional in `bind_analysis` and
+  `ds.log_likelihood`. It is still required without a table.
+- **Unchanged.** Every run without a table: the likelihood, the guard report, and
+  the run fingerprint, whose `log_mu_table` entry appears only with a table.
+- **Tests.** `tests/test_log_mu_table.py`.
+
 ## Review fixes (2026-11-07)
 
 A review of the selection-term, sky-optional, compile-memory, preflight and

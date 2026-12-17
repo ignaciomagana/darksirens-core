@@ -294,6 +294,16 @@ def parameter_plan_semantic(plan) -> dict:
             in ANGULAR_MODELS_SHARING_COORDINATES
             else {}
         ),
+        # And the redshift horizons: absent when neither is set.
+        **(
+            {
+                "z_horizons": {
+                    str(name): float(value) for name, value in plan.z_horizons
+                }
+            }
+            if getattr(plan, "z_horizons", ())
+            else {}
+        ),
     })
 
 
@@ -319,6 +329,10 @@ def parameter_plan_semantic(plan) -> dict:
 #     correction, so a "none" run must not resume a "farr" checkpoint.  It is
 #     recorded unless it is "farr", the default until 2026-10-31, so a default
 #     binding records "none" and a binding under "farr" keeps its old digest.
+#   * log_mu_table reads the selection integral and its N_eff from a table
+#     instead of the injections.  It is recorded as the digest of the table's
+#     axes, nodes, values, errors, fixed values, and settings.  A binding names
+#     the axes by label.  The mapping form keeps the names the table gives.
 # sel_batch_size and pe_event_block are layout only.  A selection batch is a
 # log-sum-exp over a disjoint slice of the injections, combined by another
 # log-sum-exp (log-sum-exp is additive over disjoint index sets); the padding
@@ -341,6 +355,7 @@ _LIKELIHOOD_VALUE_OPTIONS = (
     "max_likelihood_variance",
     "selection_neff_soft_guard",
     "selection_mc_correction",
+    "log_mu_table",
 )
 
 
@@ -362,6 +377,10 @@ def likelihood_options_semantic(source) -> dict:
     ``"one_catalog_field_density": "normalised"`` (its density is
     ``n_1 / Z_1`` there since 2026-10-20; see the note above
     ``_LIKELIHOOD_LAYOUT_OPTIONS``).
+    ``log_mu_table`` enters only when a table is bound, as
+    :func:`~darksirens.selection.log_mu_table.log_mu_table_digest`; a table
+    that is not a ``LogMuTable``, a ``str``, or an ``os.PathLike`` raises
+    ``TypeError``.
     ``sel_batch_size`` and ``pe_event_block`` never enter: they change the
     memory layout of the same sums, not their value (see the note above
     ``_LIKELIHOOD_LAYOUT_OPTIONS``).  A mapping key that is not a
@@ -423,6 +442,22 @@ def likelihood_options_semantic(source) -> dict:
         out["selection_neff_soft_guard"] = True
         if not isinstance(source, Mapping) and _is_one_catalog_field(source):
             out["one_catalog_field_density"] = "normalised"
+    table = _get("log_mu_table", None)
+    if table is not None:
+        from darksirens.selection.log_mu_table import (
+            LogMuTable,
+            load_log_mu_table,
+            log_mu_table_digest,
+        )
+
+        if isinstance(table, (str, os.PathLike)):
+            table = load_log_mu_table(table)
+        elif not isinstance(table, LogMuTable):
+            raise TypeError(
+                "log_mu_table must be a LogMuTable or the path of a table file, got "
+                f"{type(table).__name__}"
+            )
+        out["log_mu_table"] = log_mu_table_digest(table)
     return canonical_semantic(out, "semantic.core_numerics.likelihood_options")
 
 
@@ -437,7 +472,8 @@ def stated_likelihood_options(source) -> dict:
     (``"farr"`` included), ``compute_dtype`` (``"float64"`` for the default
     program), ``max_likelihood_variance`` and ``selection_neff_soft_guard``.
     It is what a result records, so a saved result says which likelihood made
-    it; it never enters a fingerprint.
+    it; it never enters a fingerprint. A ``log_mu_table`` is stated when one is
+    set, as the fingerprint records it.
     """
 
     from darksirens._selection_forms import (
@@ -468,6 +504,7 @@ def stated_likelihood_options(source) -> dict:
             value = getattr(source, name, default)
             return default if value is None else value
 
+    semantic = likelihood_options_semantic(source)
     return {
         "selection_mc_correction": check_selection_mc_correction(
             _get("selection_mc_correction", DEFAULT_SELECTION_MC_CORRECTION)
@@ -477,6 +514,7 @@ def stated_likelihood_options(source) -> dict:
             _get("max_likelihood_variance", DEFAULT_MAX_LIKELIHOOD_VARIANCE)
         ),
         "selection_neff_soft_guard": bool(_get("selection_neff_soft_guard", False)),
+        **{name: semantic[name] for name in ("log_mu_table",) if name in semantic},
     }
 
 
@@ -583,6 +621,8 @@ def core_numerics_semantic(likelihood=None) -> dict:
     opt-in pairing m1 grid on, a binding's ``normalization_grids`` are the
     grid sized for its own population model (what its likelihood traces
     with); without a binding they are the process's current settings.
+    A binding with a ``log_mu_table`` also adds the table's digest there.
+    Every binding without one keeps its digest.
     """
 
     from darksirens.catalog.settings import catalog_evaluation_settings

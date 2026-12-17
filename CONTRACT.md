@@ -107,9 +107,9 @@ Ordinary users should not need low-level GW event structs, catalog internals,
 parameter decoders or sampler adapters. `decode_parameters` is the one decoder
 on the root surface: it is for companions and diagnostics that need the
 physical parameters behind a coordinate vector (see "Parameter decoding"
-below). `log_likelihood(analysis, *, events, injections, ...)` returns the
+below). `log_likelihood(analysis, *, events, injections=None, ...)` returns the
 bound likelihood `infer` samples (a callable `theta -> log L`, a
-`BoundAnalysis`), bound through the same code path with the same six
+`BoundAnalysis`), bound through the same code path with the same seven
 likelihood options; `selection_neff_guard="auto"` is the hard guard there.
 `save_result(path, result, *, labels=None)` writes an `infer` result through
 `atomic_result_hdf5` and `write_dead_point_datasets`
@@ -159,6 +159,16 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   HEALPix id, for a catalog file that holds a subset of pixels. The ids must
   be distinct integers in `[0, 12 * nside**2)`, or the load raises
   `ValueError`. Without the dataset row `r` is pixel `r`.
+- `model(..., selection_z_horizon=z, pop_z_horizon=z)` (default `None` for
+  both): `selection_z_horizon` is a detection horizon, `P_det(z) = 0` beyond
+  it, applied to the selection integral only. `pop_z_horizon` removes the
+  population beyond it from the PE numerator and the selection integral
+  alike. A sample's redshift is taken at the proposal cosmology. Both apply
+  to spectral, incomplete-catalog, and complete-catalog analyses and to a
+  host-density target built on a spectral one. Bright sirens and
+  `catalog_sky_weighting="field"` raise `ValueError`. A value that is not a
+  real number raises `TypeError`. Set horizons are recorded in
+  `ParameterPlan.z_horizons` and change the run fingerprint.
 - `model(..., kernel_pin="auto"|"off")` (default `"auto"`): an
   incomplete-catalog analysis that samples none of `Om0`, `w0`, `wa`, `delta`,
   `sigma_kde` (`H0` may be sampled) evaluates the per-galaxy catalog kernel
@@ -445,9 +455,15 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   of the draws are guarded. The bound likelihood, its program and the
   sampler's RNG streams are unchanged; `guard_report` never enters the
   sampler options or the run fingerprint.
+  A binding with a `log_mu_table` has no coverage check and no
+  `selection_coverage`: a table inherits the coverage of the injections it was
+  built from. Its report records `log_mu_table`: the table's `sigma_log_mu`
+  and `sigma_nats` (`N_obs` times `sigma_log_mu`). Calling
+  `selection_coverage` on such a binding raises `ValueError`.
 - `infer(..., selection_neff_guard="auto"|"hard"|"soft",
   max_likelihood_variance=None, sel_batch_size=None, pe_event_block=None,
-  compute_dtype=None, selection_mc_correction=None)` are likelihood options,
+  compute_dtype=None, selection_mc_correction=None,
+  log_mu_table=None)` are likelihood options,
   never sampler options. `auto` resolves to `soft` for NumPyro and `hard`
   otherwise. They are refused for an `InferenceTarget`.
   `selection_mc_correction` is the form of the selection Monte-Carlo term:
@@ -462,6 +478,37 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   `selection_neff_soft_guard` and the command-line names `resume` and
   `checkpoint_interval` included, raises `TypeError` before anything is
   bound, naming `infer`'s spelling or the closest match.
+- `infer(..., log_mu_table=None|LogMuTable|path)` (and `log_likelihood`,
+  `bind_analysis`) reads `log mu` and its `N_eff` from a table
+  (`darksirens.selection.log_mu_table`) instead of the injections, which must
+  be omitted. Without a table `injections` is still required. The table applies
+  to spectral, incomplete-catalog, and complete-catalog analyses and is refused
+  for bright and field-weighted ones and for an `InferenceTarget`. Every
+  sampled parameter must be an axis, the table must span the prior, and its
+  `fixed` must record every other parameter the analysis holds fixed, at the
+  same value to a relative 1e-9. Its `settings` (`log_mu_table_settings`: the
+  population model, the type of analysis, the catalog's content and settings,
+  the redshift horizons, the angular model, and the numerical settings of the
+  run fingerprint) must equal the analysis's. Its `injection_attrs` are checked
+  against the events as an injection file's attributes are. Outside the
+  table an eager call raises `ValueError`. Traced evaluation, including the
+  samplers' route through `as_pytree_callable`, gives `-inf`. A table with
+  more than 4 axes warns when it is bound. The table's errors give
+  `N_eff = 1 / (interp(log_mu_err^2) + interp_err^2)`, which the guards and
+  `selection_mc_correction` read as they read an injection `N_eff`. The
+  interpolation error `interp_err` therefore counts as Monte-Carlo error
+  there. A table must record its `injection_attrs`. A saved result's
+  `likelihood_options` states the table's digest.
+  A table file (HDF5, `save_log_mu_table`) holds the datasets `labels`,
+  `nodes/0`, `nodes/1`, ... (one per label), `log_mu`, and `log_mu_err`, and
+  the attributes `format_version` (`darksirens-log-mu-table-1.0`),
+  `interp_err`, and `fixed` (a JSON object), the dataset `settings` (a JSON
+  object), and the group `injection_attrs`, whose attributes are those of the
+  injection file. A malformed file raises `ValueError`.
+  `darksirens.selection.log_mu_table_builder.build_log_mu_table(analysis, *,
+  injections, nodes)` builds a table from injections, without events, and fills
+  in every record. Its `interp_err` is the largest interpolation error found at
+  the centers of up to `n_check` grid cells, not a bound.
 - `bind_analysis` refuses a catalog whose real galaxies (the first `ngals`
   slots of a row; padding is never read) cannot be represented by the
   redshift kernel. A real redshift above the top of the redshift grid
@@ -518,6 +565,9 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   (padding rows carry `-inf` weight and `Ndraw` is unchanged) and move the
   value by floating-point reassociation only (within the pinned 1e-12
   relative contract; 4e-16 on the DESI P12.4 target).
+  A binding with a `log_mu_table` adds the table's digest
+  (`log_mu_table_digest`), an entry only when a table is bound: existing
+  digests are unchanged.
 - Evaluation settings (`darksirens.catalog.settings` and the pairing
   settings of `darksirens.population.utils`) enter
   `core_numerics_semantic()` when they are not at their historical value.

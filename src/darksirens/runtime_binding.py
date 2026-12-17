@@ -7,9 +7,13 @@ parameter-plan coordinates.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import math
+import os
+import warnings
+from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -70,6 +74,18 @@ from darksirens.selection.gw import (
     DEFAULT_MAX_LIKELIHOOD_VARIANCE,
     DEFAULT_SELECTION_MC_CORRECTION,
     check_selection_mc_correction,
+)
+from darksirens.selection.log_mu_table import (
+    MAX_RECOMMENDED_AXES,
+    LogMuTable,
+    check_axes_cover_sampled,
+    check_inside_table,
+    load_log_mu_table,
+    log_mu_table_arrays,
+    log_mu_table_settings,
+    make_plan_log_mu_fn,
+    prior_escapes,
+    settings_differences,
 )
 
 _CHIEFF_FIT_COLUMNS = ("m1det", "q", "dL", "chieff")
@@ -573,6 +589,10 @@ class BoundAnalysis:
     model_operands: Any = None
     # The form of the selection Monte-Carlo term (selection_log_correction).
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION
+    # Opt-in tabulated selection integral (selection.log_mu_table.LogMuTable).
+    log_mu_table: Any = None
+    # model_operands, with the arrays of the log mu table when one is bound.
+    _traced_operands: Any = field(init=False, repr=False, compare=False)
     _log_likelihood: Any = field(init=False, repr=False, compare=False)
     # The settings a trace of the likelihood reads, as they were when the
     # binding was made (see _require_trace_settings).
@@ -615,6 +635,12 @@ class BoundAnalysis:
                     what=f"this BoundAnalysis's {name}",
                     angular_model=self.analysis.angular_model,
                 )
+        if self.log_mu_table is not None:
+            object.__setattr__(self, "log_mu_table", _require_log_mu_table(self))
+        operands = self.model_operands
+        if self.log_mu_table is not None:
+            operands = {**(operands or {}), "log_mu_table": log_mu_table_arrays(self.log_mu_table)}
+        object.__setattr__(self, "_traced_operands", operands)
         _require_column_dtype(self)
         # One jitted evaluation per binding, built here and reused by every
         # call. Evaluated eagerly, each call rebuilt the likelihood's Python
@@ -643,6 +669,7 @@ class BoundAnalysis:
         state = dict(self.__dict__)
         state.pop("_log_likelihood", None)
         state.pop("_diagnostics", None)
+        state.pop("_traced_operands", None)
         # Taken again on unpickling, in the process that traces the programs.
         state.pop("_trace_settings", None)
         return state
@@ -657,6 +684,7 @@ class BoundAnalysis:
         return self.analysis.parameters.labels
 
     def __call__(self, theta):
+        self._require_inside_log_mu_table(theta)
         operands = (
             jnp.asarray(theta),
             self.gw_pe,
@@ -668,9 +696,30 @@ class BoundAnalysis:
         # the traced program, is exactly the unpinned one.
         if self.kernel_pin is not None:
             operands += (self.kernel_pin,)
-        if self.model_operands is not None:
-            return self._log_likelihood(*operands, model_operands=self.model_operands)
+        if self._traced_operands is not None:
+            return self._log_likelihood(*operands, model_operands=self._traced_operands)
         return self._log_likelihood(*operands)
+
+    def _require_inside_log_mu_table(self, theta):
+        """Check that a concrete ``theta`` lies inside the bound log mu table.
+
+        Parameters
+        ----------
+        theta : array_like
+            Sampled coordinates. A traced ``theta``, or one whose shape or
+            dtype the likelihood refuses itself, is not checked.
+
+        Raises
+        ------
+        ValueError
+            If a coordinate is NaN or outside the table's span.
+        """
+        if self.log_mu_table is None or isinstance(theta, jax.core.Tracer):
+            return
+        theta = np.asarray(theta)
+        if theta.shape != (len(self.labels),) or theta.dtype.kind not in "fiu":
+            return
+        check_inside_table(self.log_mu_table, dict(zip(self.labels, theta)))
 
     def diagnostics(self, theta):
         """The likelihood's pieces at ``theta``, for the guard report.
@@ -700,6 +749,7 @@ class BoundAnalysis:
         The same compiled program (the guard report's injection-coverage
         check passes the injections with some marked invalid).
         """
+        self._require_inside_log_mu_table(theta)
         fn = self.__dict__.get("_diagnostics")
         if fn is None:
             fn = _jit_log_likelihood_diagnostics(self)
@@ -713,8 +763,8 @@ class BoundAnalysis:
         )
         if self.kernel_pin is not None:
             operands += (self.kernel_pin,)
-        if self.model_operands is not None:
-            return fn(*operands, model_operands=self.model_operands)
+        if self._traced_operands is not None:
+            return fn(*operands, model_operands=self._traced_operands)
         return fn(*operands)
 
     def as_pytree_callable(self):
@@ -732,6 +782,8 @@ class BoundAnalysis:
         over ``self`` would instead make every data array a constant of the
         caller's program (compile time and host memory grow with the data).
         The table and channels are snapshots: rebind after changing them.
+        Outside the span of a bound ``log_mu_table`` it gives ``-inf``, even at
+        a concrete ``theta``, where ``self(theta)`` raises ``ValueError``.
         """
         import jax
         from darksirens.cosmology.distances import _AMBIENT_JIT_CHANNELS, resolve_distance_table
@@ -759,7 +811,7 @@ class BoundAnalysis:
             self.kernel_pin,
             table,
             ambient,
-            self.model_operands,
+            self._traced_operands,
         )
 
     def _evaluate(
@@ -811,6 +863,12 @@ class BoundAnalysis:
             # without a complete catalog carry one (checked in
             # __post_init__); the default call is left exactly as it was.
             ordinary_common["compute_dtype"] = self.compute_dtype
+        ordinary_common.update(dict(self.analysis.parameters.z_horizons))
+        if self.log_mu_table is not None:
+            plan = self.analysis.parameters
+            ordinary_common["tabulated_selection"] = make_plan_log_mu_fn(
+                self.log_mu_table, plan.labels, plan.fixed_values(), model_operands["log_mu_table"]
+            )(jnp.asarray(theta, dtype=jnp.float64))
         if return_diagnostics:
             bright_common["return_diagnostics"] = True
             ordinary_common["return_diagnostics"] = True
@@ -1639,17 +1697,211 @@ def _compact_rows_of(values, store_catalog, compact_catalog):
     return np.asarray(values)[rows]
 
 
+def _resolve_log_mu_table(analysis, table) -> LogMuTable:
+    """Load a log mu table and check it against the analysis it is bound to.
+
+    Parameters
+    ----------
+    analysis : Analysis
+        Analysis the table is bound to.
+    table : LogMuTable, str, or os.PathLike
+        Table or the path of a file written by ``save_log_mu_table``.
+
+    Returns
+    -------
+    LogMuTable
+        Table whose axes and fixed values are named by labels of the analysis.
+
+    Raises
+    ------
+    TypeError
+        If ``table`` is neither a table nor a path.
+    ValueError
+        If the analysis is not a spectral, incomplete-catalog, or
+        complete-catalog one, a sampled parameter is not an axis, an axis or a
+        fixed value is not a parameter of the analysis, a parameter the
+        analysis holds fixed is not an axis and is missing from the table's
+        fixed values or differs from them, the table records no settings or
+        others than the analysis's, the table records no injection attributes, or the table does not span the prior.
+    """
+    if isinstance(table, (str, os.PathLike)):
+        table = load_log_mu_table(table)
+    elif not isinstance(table, LogMuTable):
+        raise TypeError(
+            "log_mu_table must be a LogMuTable or the path of a table file, got "
+            f"{type(table).__name__}"
+        )
+    if not isinstance(
+        analysis.redshift, (SpectralRedshift, IncompleteCatalogRedshift, CompleteCatalogRedshift)
+    ):
+        raise ValueError(
+            "a log mu table applies to spectral, incomplete-catalog, and "
+            f"complete-catalog analyses, not {type(analysis.redshift).__name__}"
+        )
+    if not table.settings:
+        raise ValueError(
+            "the log mu table does not record the settings it was built for; build it "
+            "with build_log_mu_table or set settings=log_mu_table_settings(analysis)"
+        )
+    if not table.injection_attrs:
+        raise ValueError(
+            "the log mu table does not record the attributes of its injections, which "
+            "are checked against the events; build it with build_log_mu_table or set "
+            "injection_attrs"
+        )
+    differ = settings_differences(table.settings, log_mu_table_settings(analysis))
+    if differ:
+        raise ValueError(
+            "the log mu table was built for an analysis with other settings:\n  "
+            + "\n  ".join(differ)
+        )
+    by_name = _population_labels_by_name(analysis)
+    fixed_labels = {by_name.get(key, key) for key in table.fixed}
+    if len(fixed_labels) != len(table.fixed):
+        raise ValueError(
+            f"the log mu table's fixed values {list(table.fixed)} name a parameter twice"
+        )
+    table = replace(
+        table,
+        labels=tuple(by_name.get(axis, axis) for axis in table.labels),
+        fixed={by_name.get(key, key): value for key, value in table.fixed.items()},
+    )
+    plan = analysis.parameters
+    fixed = plan.fixed_values()
+    check_axes_cover_sampled(table.labels, plan.labels)
+    known = set(plan.labels) | set(fixed)
+    for what, names in (("axes", table.labels), ("fixed values", table.fixed)):
+        unknown = [name for name in names if name not in known]
+        if unknown:
+            raise ValueError(
+                f"log mu table {what} {unknown} are not parameters of the analysis"
+            )
+    differ = []
+    for label, value in fixed.items():
+        if label in table.labels:
+            continue
+        built = table.fixed.get(label)
+        if built is None or not math.isclose(built, value, rel_tol=1e-9, abs_tol=1e-12):
+            differ.append(f"{label}: analysis {value!r}, table {built!r}")
+    if differ:
+        raise ValueError(
+            "the log mu table was not built at the parameters the analysis holds "
+            "fixed:\n  " + "\n  ".join(differ)
+        )
+    # A fixed parameter is a prior of zero width at its value.
+    escapes = prior_escapes(
+        table,
+        {**fixed, **dict(zip(plan.labels, plan.lower))},
+        {**fixed, **dict(zip(plan.labels, plan.upper))},
+    )
+    if escapes:
+        raise ValueError("the log mu table does not span the prior:\n  " + "\n  ".join(escapes))
+    return table
+
+
+def _require_log_mu_table(bound) -> LogMuTable:
+    """Check the log mu table of a binding and return it resolved.
+
+    Parameters
+    ----------
+    bound : BoundAnalysis
+        Binding that carries a table.
+
+    Returns
+    -------
+    LogMuTable
+        Table resolved against the binding's analysis (see
+        :func:`_resolve_log_mu_table`).
+
+    Raises
+    ------
+    ValueError
+        If the table does not fit the analysis or the binding carries a live
+        injection.
+    """
+    table = _resolve_log_mu_table(bound.analysis, bound.log_mu_table)
+    selection = bound.gw_selection
+    if np.any(np.asarray(selection.valid) & (np.asarray(selection.prior_wt) > 0.0)):
+        raise ValueError(
+            "a binding with a log_mu_table must carry no injections; bind the "
+            "analysis with bind_analysis(..., log_mu_table=...) and no injections"
+        )
+    return table
+
+
+def _population_labels_by_name(analysis) -> dict[str, str]:
+    """Return the label of each population parameter by its ASCII name.
+
+    Parameters
+    ----------
+    analysis : Analysis
+        Analysis whose population is read.
+
+    Returns
+    -------
+    dict of str to str
+        Label of each population parameter that has an ASCII name, as in
+        ``Population(fixed=...)``.
+    """
+    pop = analysis.population
+    specs = get_model(
+        pop.model_name,
+        shared_beta=pop.shared_beta,
+        shared_spin=pop.shared_spin,
+        shared_gamma=pop.shared_gamma,
+    ).param_specs
+    labels = analysis.parameters.population_labels
+    return {
+        str(spec.name): label for spec, label in zip(specs, labels) if getattr(spec, "name", None)
+    }
+
+
+def _placeholder_selection(events, table):
+    """Build a selection store with no live injection for a log mu table run.
+
+    The likelihood takes an injection store even when a log mu table supplies
+    the selection integral. The placeholder's one injection, the first PE
+    sample of ``events``, has a zero prior weight. A selection sum over it is
+    empty: any path that reads it gives ``mu = 0`` and a log-likelihood of
+    ``-inf``.
+
+    Parameters
+    ----------
+    events : GWStore
+        Event store of the run.
+    table : LogMuTable
+        Table that supplies the selection integral.
+
+    Returns
+    -------
+    SelectionStore
+        Store of one injection with zero prior weight and the attributes of
+        the injection file the table was built from.
+    """
+    return SelectionStore(
+        format_version=events.format_version,
+        path="<injections of the log mu table>",
+        fit_columns=events.fit_columns,
+        columns={key: np.asarray(value)[:1] for key, value in events.columns.items()},
+        attrs=table.injection_attrs,
+        n_injections=1,
+        ndraw=1,
+        prior_wt=np.zeros(1),
+    )
+
+
 def bind_analysis(
     analysis: Analysis,
     *,
     events: GWStore,
-    injections: SelectionStore,
+    injections: SelectionStore | None = None,
     selection_neff_soft_guard: bool = False,
     max_likelihood_variance: float = DEFAULT_MAX_LIKELIHOOD_VARIANCE,
     sel_batch_size: int | None = None,
     pe_event_block: int | None = None,
     compute_dtype: str | None = None,
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION,
+    log_mu_table: LogMuTable | str | os.PathLike | None = None,
 ) -> BoundAnalysis:
     """Bind an analysis to its GW stores and return the jitted log-likelihood.
 
@@ -1674,11 +1926,41 @@ def bind_analysis(
     ``"none"`` (default), ``"farr"`` or ``"heinzel_vitale"``
     (:func:`darksirens.selection.gw.selection_log_correction`); anything else
     raises ``ValueError``.
+
+    ``log_mu_table`` is opt-in: a
+    :class:`~darksirens.selection.log_mu_table.LogMuTable` or the path of a
+    table file, read in place of the sum over ``injections``, which must then
+    be omitted. It applies to spectral, incomplete-catalog, and
+    complete-catalog analyses whose sampled parameters are all axes of the
+    table, whose prior it spans, and whose fixed values and settings it
+    records; anything else raises ``ValueError``. The injection attributes it
+    records are checked against ``events`` as an injection file's are. A
+    ``theta`` outside the table raises ``ValueError`` when the binding is
+    called eagerly and gives ``-inf`` when it is traced. The table's errors set
+    the ``N_eff`` that the guards and ``selection_mc_correction`` read.
     """
     if not isinstance(analysis, Analysis):
         raise TypeError("analysis must be the Analysis returned by ds.model")
     if not isinstance(events, GWStore):
         raise TypeError("events must be the GWStore returned by ds.load_events")
+    if log_mu_table is not None:
+        if injections is not None:
+            raise ValueError(
+                "injections must be omitted when a log_mu_table supplies the "
+                "selection integral"
+            )
+        log_mu_table = _resolve_log_mu_table(analysis, log_mu_table)
+        n_axes = len(log_mu_table.labels)
+        if n_axes > MAX_RECOMMENDED_AXES:
+            warnings.warn(
+                f"the log mu table has {n_axes} axes (more than {MAX_RECOMMENDED_AXES}): "
+                f"each likelihood call reads {2**n_axes} corners of two grids and "
+                "the interpolation error is hard to control in so many dimensions; "
+                "consider summing over the injections instead",
+                UserWarning,
+                stacklevel=2,
+            )
+        injections = _placeholder_selection(events, log_mu_table)
     if not isinstance(injections, SelectionStore):
         raise TypeError(
             "injections must be the SelectionStore returned by ds.load_injections"
@@ -1867,6 +2149,7 @@ def bind_analysis(
         sel_batch_size=sel_batch_size,
         pe_event_block=pe_event_block,
         kernel_pin=kernel_pin,
+        log_mu_table=log_mu_table,
         **lowp,
     )
 

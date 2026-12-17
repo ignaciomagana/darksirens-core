@@ -85,6 +85,103 @@ def _angular_log_weight_fn(
     return _weight
 
 
+def _check_z_horizon(name, value):
+    """Check that a horizon redshift is positive or ``None``."""
+    if value is None:
+        return None
+    value = float(value)
+    if not value > 0.0:
+        raise ValueError(f"{name} must be > 0, got {value}")
+    return value
+
+
+def _mask_beyond_z(weight_fn, z_max, dL_grid, dL_lo, dL_hi):
+    """Wrap ``weight_fn`` so samples beyond ``z_max`` get a log weight of -inf.
+
+    Each sample's redshift comes from its ``dL`` through ``dL_grid``, with
+    ``dL`` clipped to ``[dL_lo, dL_hi]``.
+    """
+
+    def fn(m1det, q, dL, chieff, pix, prior_wt, spin=None):
+        ldw = weight_fn(m1det, q, dL, chieff, pix, prior_wt, spin=spin)
+        z = z_of_dL_precomputed(jnp.clip(dL, dL_lo, dL_hi), dL_grid)
+        return jnp.where(z <= z_max, ldw, -jnp.inf)
+
+    return fn
+
+
+def _apply_z_horizons(
+    pe_weight, sel_weight, selection_z_horizon, pop_z_horizon, dL_grid, dL_lo, dL_hi
+):
+    """Apply the selection-only and population horizons to the two weights.
+
+    Parameters
+    ----------
+    pe_weight : callable
+        Log weight of the PE samples,
+        ``f(m1det, q, dL, chieff, pix, prior_wt, spin=None)``.
+    sel_weight : callable
+        Log weight of the injections, with the same signature.
+    selection_z_horizon : float or None
+        Redshift beyond which P_det(z) = 0. Applied to ``sel_weight`` only.
+        ``None`` applies no horizon.
+    pop_z_horizon : float or None
+        Redshift beyond which the population has no sources. Applied to
+        ``pe_weight`` and ``sel_weight``. ``None`` applies no horizon.
+    dL_grid : array
+        Luminosity distance on the redshift grid at this call's cosmology,
+        used to convert each sample's ``dL`` to a redshift.
+    dL_lo, dL_hi : float
+        First and last entries of ``dL_grid``. Each ``dL`` is clipped to this
+        range before the conversion.
+
+    Returns
+    -------
+    pe_weight : callable
+        PE log weight, equal to ``-inf`` beyond ``pop_z_horizon``.
+    sel_weight : callable
+        Injection log weight, equal to ``-inf`` beyond either horizon.
+
+    Raises
+    ------
+    ValueError
+        If a horizon is not above zero.
+    """
+    selection_z_horizon = _check_z_horizon("selection_z_horizon", selection_z_horizon)
+    pop_z_horizon = _check_z_horizon("pop_z_horizon", pop_z_horizon)
+    grid = (dL_grid, dL_lo, dL_hi)
+    if pop_z_horizon is not None:
+        pe_weight = _mask_beyond_z(pe_weight, pop_z_horizon, *grid)
+        sel_weight = _mask_beyond_z(sel_weight, pop_z_horizon, *grid)
+    if selection_z_horizon is not None:
+        sel_weight = _mask_beyond_z(sel_weight, selection_z_horizon, *grid)
+    return pe_weight, sel_weight
+
+
+def _selection_term(*args, tabulated_selection=None, **kwargs):
+    """Return ``(log_mu, n_eff)`` from a log mu table or from the injections.
+
+    Parameters
+    ----------
+    *args, **kwargs
+        Arguments of ``compute_selection_term``, read only without a table.
+    tabulated_selection : tuple of scalar arrays or None
+        ``(log_mu, n_eff)`` read from a log mu table, or ``None`` to sum over
+        the injections.
+
+    Returns
+    -------
+    log_mu : scalar array
+        Log of the selection integral.
+    n_eff : scalar array
+        Effective sample size of the selection integral.
+    """
+    if tabulated_selection is not None:
+        return tabulated_selection
+    log_mu, n_eff, _ = compute_selection_term(*args, **kwargs)
+    return log_mu, n_eff
+
+
 def spectral_siren_log_likelihood(
     cosmology: CosmologyParameters,
     pop_params: jnp.ndarray,
@@ -107,12 +204,21 @@ def spectral_siren_log_likelihood(
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION,
     return_diagnostics: bool = False,
     compute_dtype: str | None = None,
+    selection_z_horizon: float | None = None,
+    pop_z_horizon: float | None = None,
+    tabulated_selection=None,
 ):
     """Evaluate the catalog-free spectral-siren hierarchical likelihood.
 
     ``compute_dtype`` (default ``None``, the float64 program): ``"float32"``
     evaluates the per-sample PE and selection weights in float32 and keeps
     every reduction in float64; see :mod:`darksirens.likelihood.mixed_precision`.
+
+    ``tabulated_selection`` (default ``None``: the sum over ``gw_sel``) is the
+    pair ``(log_mu, n_eff)`` read from a
+    :class:`~darksirens.selection.log_mu_table.LogMuTable`. It replaces the
+    injection estimate of the selection integral and its effective sample
+    size, which the guards and ``selection_mc_correction`` then read.
     """
     pop_params = jnp.asarray(pop_params)
     if pop_params.ndim == 0 or int(pop_params.shape[0]) == 0:
@@ -194,10 +300,15 @@ def spectral_siren_log_likelihood(
             log_prior_z=volume_log_prior(cosmology, compute_dtype),
         )
 
-    def _selection_weight(m1det, q, dL, chieff, pix, prior_wt, _catalog, spin=None):
-        return _log_weight(m1det, q, dL, chieff, pix, prior_wt, spin=spin)
+    _pe_weight, _sel_weight = _apply_z_horizons(
+        _log_weight, _log_weight, selection_z_horizon, pop_z_horizon,
+        dL_grid, dL_lo, dL_hi,
+    )
 
-    log_mu, n_eff, _ = compute_selection_term(
+    def _selection_weight(m1det, q, dL, chieff, pix, prior_wt, _catalog, spin=None):
+        return _sel_weight(m1det, q, dL, chieff, pix, prior_wt, spin=spin)
+
+    log_mu, n_eff = _selection_term(
         gw_sel,
         None,
         _selection_weight,
@@ -205,13 +316,14 @@ def spectral_siren_log_likelihood(
         n_events,
         sel_batch_size=sel_batch_size,
         sky_log_weight_fn=angular_weight,
+        tabulated_selection=tabulated_selection,
     )
 
     event_lls, event_vars = reduce_pe_events(
         gw_pe,
         n_events,
         nsamp,
-        _log_weight,
+        _pe_weight,
         pe_event_block=pe_event_block,
         sky_log_weight_fn=angular_weight,
     )
@@ -327,6 +439,9 @@ def _ordinary_hierarchical_likelihood(
     log_prior_pe_lowp=None,
     log_prior_sel_lowp=None,
     branch_populations=None,
+    selection_z_horizon: float | None = None,
+    pop_z_horizon: float | None = None,
+    tabulated_selection=None,
 ):
     """Shared PE/selection reduction for explicit ordinary redshift models.
 
@@ -454,10 +569,15 @@ def _ordinary_hierarchical_likelihood(
                 branch_pop_params=branch_populations, **lowp
             )
 
+    pe_weight, sel_weight_core = _apply_z_horizons(
+        pe_weight, sel_weight_core, selection_z_horizon, pop_z_horizon,
+        dL_grid, dL_lo, dL_hi,
+    )
+
     def selection_weight(m1det, q, dL, chieff, pix, prior_wt, _catalog, spin=None):
         return sel_weight_core(m1det, q, dL, chieff, pix, prior_wt, spin=spin)
 
-    log_mu, n_eff, _ = compute_selection_term(
+    log_mu, n_eff = _selection_term(
         gw_sel,
         catalog_sel,
         selection_weight,
@@ -465,6 +585,7 @@ def _ordinary_hierarchical_likelihood(
         n_events,
         sel_batch_size=sel_batch_size,
         sky_log_weight_fn=angular_weight,
+        tabulated_selection=tabulated_selection,
     )
     event_lls, event_vars = reduce_pe_events(
         gw_pe,
@@ -528,6 +649,9 @@ def dark_siren_log_likelihood(
     compute_dtype: str | None = None,
     row_fraction_pe=None,
     row_fraction_sel=None,
+    selection_z_horizon: float | None = None,
+    pop_z_horizon: float | None = None,
+    tabulated_selection=None,
 ):
     """Ordinary incomplete-catalog conditional dark-siren likelihood.
 
@@ -554,6 +678,12 @@ def dark_siren_log_likelihood(
     view) when given, is every row's completeness
     (:func:`darksirens.selection.footprint.selection_missing_host_curves`),
     and the caches are not read.
+
+    ``tabulated_selection`` (default ``None``: the sum over ``gw_sel``) is the
+    pair ``(log_mu, n_eff)`` read from a
+    :class:`~darksirens.selection.log_mu_table.LogMuTable`. It replaces the
+    injection estimate of the selection integral and its effective sample
+    size, which the guards and ``selection_mc_correction`` then read.
     """
 
     from darksirens.catalog.models import (
@@ -630,6 +760,9 @@ def dark_siren_log_likelihood(
         return_diagnostics=return_diagnostics,
         angular_model=angular_model,
         angular_params=angular_params,
+        selection_z_horizon=selection_z_horizon,
+        pop_z_horizon=pop_z_horizon,
+        tabulated_selection=tabulated_selection,
         **lowp,
     )
 
@@ -659,8 +792,18 @@ def complete_catalog_siren_log_likelihood(
     max_likelihood_variance: float = DEFAULT_MAX_LIKELIHOOD_VARIANCE,
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION,
     return_diagnostics: bool = False,
+    selection_z_horizon: float | None = None,
+    pop_z_horizon: float | None = None,
+    tabulated_selection=None,
 ):
-    """Complete-catalog conditional siren likelihood with explicit empty policy."""
+    """Complete-catalog conditional siren likelihood with explicit empty policy.
+
+    ``tabulated_selection`` (default ``None``: the sum over ``gw_sel``) is the
+    pair ``(log_mu, n_eff)`` read from a
+    :class:`~darksirens.selection.log_mu_table.LogMuTable`. It replaces the
+    injection estimate of the selection integral and its effective sample
+    size, which the guards and ``selection_mc_correction`` then read.
+    """
 
     from darksirens.catalog.models import (
         build_complete_catalog_prior_state,
@@ -697,6 +840,9 @@ def complete_catalog_siren_log_likelihood(
         return_diagnostics=return_diagnostics,
         angular_model=angular_model,
         angular_params=angular_params,
+        selection_z_horizon=selection_z_horizon,
+        pop_z_horizon=pop_z_horizon,
+        tabulated_selection=tabulated_selection,
     )
 
 

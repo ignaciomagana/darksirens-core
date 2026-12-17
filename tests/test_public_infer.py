@@ -548,6 +548,8 @@ def test_likelihood_options_are_refused_for_an_inference_target(monkeypatch):
         infer(target, max_likelihood_variance=0.005)
     with pytest.raises(TypeError, match="compute_dtype and selection_mc_correction must be omitted"):
         infer(target, compute_dtype="float32")
+    with pytest.raises(TypeError, match="log_mu_table must be omitted for an InferenceTarget"):
+        infer(target, log_mu_table="log_mu.h5")
 
 
 # ---------------------------------------------------------------------------
