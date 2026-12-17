@@ -328,10 +328,12 @@ class NormalizationGridSettings:
     its pairing, which uses the mixture's edge ``m_min``, removes all of its
     mass below ``m_min`` (``powerlaw+peak`` integrates to 0.88 at an in-prior
     corner); and the GWTC-3 and GWTC-5 fiducial masses form each component's
-    kept fraction as ``1 - deficit``, so a steep power law almost entirely
+    kept fraction as ``1 - deficit`` (the GWTC-5 MultiPeak mass forms the
+    whole mixture's the same way), so a steep power law almost entirely
     inside the taper window loses up to 19% of its kept fraction to the
-    window quadrature.  ``"exact"`` normalises the edge-less component over
-    ``[m_min, m_hi]`` and integrates the kept part directly.
+    window quadrature, and the MultiPeak normaliser can clip to 0.
+    ``"exact"`` normalises the edge-less component over ``[m_min, m_hi]`` and
+    integrates the kept part directly.
     """
 
     n_mass: int = _env_int("DARKSIRENS_GW_N_MASS", 500)

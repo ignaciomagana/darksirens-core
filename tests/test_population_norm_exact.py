@@ -12,7 +12,10 @@ and selection terms; between catalog branches that carry different populations
   ``PL.m_min = 10``, all inside the curated priors.
 * The GWTC-3 and GWTC-5 fiducial masses form each component's kept fraction
   as ``1 - deficit``: at ``alpha = 10.8``, ``m_min = 3.24``, ``delta_m = 9.11``
-  (inside Table VI) the GWTC-3 normaliser is 0.38% low.
+  (inside Table VI) the GWTC-3 normaliser is 0.38% low.  The GWTC-5 MultiPeak
+  mass forms the whole mixture's kept fraction the same way: at ``alpha = 12``,
+  ``m_min = 2``, ``delta_m = 10``, ``lambda_g = 0`` (inside Table 5) its
+  normaliser clips to 0.
 
 The default is unchanged (the registry golden pins it); the opt-in setting is
 recorded in the fingerprint only when set.
@@ -146,3 +149,21 @@ def test_gwtc5_kept_fraction_is_integrated_directly():
         got = float(mc._norm(jnp.asarray(theta)))
     assert abs(np.log(legacy / want)) > 1e-4
     assert abs(np.log(got / want)) < 1e-5
+
+
+# alpha, m_min, m_max, delta_m, mu_low, sigma_low, mu_high, sigma_high,
+# lambda_g, lambda_low: a steep power law mostly inside a wide taper window,
+# no peaks (lambda_g = 0), all inside GWTC-5 Table 5.
+@pytest.mark.parametrize("theta, legacy_ratio", [
+    ((12.0, 2.0, 50.0, 10.0, 30.0, 3.0, 40.0, 5.0, 0.0, 0.5), 0.0),       # mass - deficit clips to 0
+    ((10.8, 3.24, 80.0, 9.11, 30.0, 3.0, 60.0, 5.0, 0.0, 0.5), 0.8073),   # 19% low
+])
+def test_gwtc5_multipeak_kept_fraction_is_integrated_directly(theta, legacy_ratio):
+    mc = get_model("gwtc5_multipeak").mass_component
+    m_min, m_max, delta_m = theta[1], theta[2], theta[3]
+    want = _quad_norm(mc, theta, [m_min, m_min + delta_m, theta[4], theta[6]], m_max)
+    legacy = float(mc._norm(jnp.asarray(theta)))
+    with _population_norm("exact"):
+        got = float(mc._norm(jnp.asarray(theta)))
+    assert legacy / want == pytest.approx(legacy_ratio, abs=1e-3)
+    assert got == pytest.approx(want, rel=1e-6)
