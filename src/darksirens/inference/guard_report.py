@@ -36,8 +36,9 @@ binding (see :func:`darksirens.inference.public.infer`). The coverage check
 reads a core binding's injections, which a target does not expose, so a
 target's report has no ``selection_coverage``.
 
-A binding with a ``log_mu_table`` reads no injections: for it the table's error
-budget replaces the coverage check.
+A binding with a ``log_mu_table`` reads no injections and has no coverage check:
+a table inherits the coverage of the injections it was built from. Its report
+records the table's error budget, which says nothing about coverage.
 """
 
 from __future__ import annotations
@@ -387,12 +388,14 @@ def guard_report(
     through the target's builder, which sets the cap when it builds the
     target. ``for_target`` changes only that sentence, never the report.
 
-    When ``bound`` reads ``log mu`` from a log mu table, ``log_mu_table``
-    replaces ``selection_coverage``: the table's ``sigma_log_mu`` (its largest
-    Monte-Carlo error and its interpolation error, added in quadrature) and
-    ``sigma_nats`` (``N_obs`` times it). The guards act on the table's error
-    at each draw. This entry bounds it over the whole table and warns once
-    when ``sigma_nats`` exceeds ``LOG_MU_TABLE_WARN_NATS``.
+    When ``bound`` reads ``log mu`` from a log mu table, there is no coverage
+    check and no ``selection_coverage``: the table inherits the coverage of the
+    injections it was built from. ``log_mu_table`` records the table's
+    ``sigma_log_mu`` (its largest Monte-Carlo error and its interpolation
+    error, added in quadrature) and ``sigma_nats`` (``N_obs`` times it). The
+    guards act on the table's error at each draw. This entry bounds it over the
+    whole table and warns once when ``sigma_nats`` exceeds
+    ``LOG_MU_TABLE_WARN_NATS``.
     """
     import jax.numpy as jnp
 

@@ -3,8 +3,8 @@
 ``bind_analysis(..., log_mu_table=...)`` (or ``ds.infer`` and ``ds.log_likelihood``)
 then reads ``log mu`` from the table instead of summing over a set of injections.
 The table records its per-node Monte-Carlo error and its interpolation error. The
-likelihood reads them as the effective sample size ``N_eff = 1 / Var(log mu)``, so
-the selection guards and the Monte-Carlo correction act on them as they act on the
+likelihood reads them as the effective sample size ``N_eff = 1 / Var(log mu)``. The
+selection guards and the Monte-Carlo correction act on it as they act on the
 ``N_eff`` of an injection sum. Binding a table with more than
 ``MAX_RECOMMENDED_AXES`` axes warns.
 """

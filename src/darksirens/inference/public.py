@@ -740,15 +740,14 @@ def infer(
     default, or ``'float32'``). ``selection_mc_correction`` is the form of the
     selection Monte-Carlo term, ``'none'`` (what ``None`` gives), ``'farr'`` or
     ``'heinzel_vitale'``
-    (:func:`darksirens.selection.gw.selection_log_correction`). These seven names
-    are likelihood options, not sampler options, and never enter the sampler
-    namespace.
-
+    (:func:`darksirens.selection.gw.selection_log_correction`).
     ``log_mu_table`` is the opt-in tabulated selection integral of
     :func:`darksirens.runtime_binding.bind_analysis`, a
     :class:`~darksirens.selection.log_mu_table.LogMuTable` or the path of a
     table file. An ordinary analysis given one takes ``events`` and no
-    ``injections``.
+    ``injections``. These seven names
+    are likelihood options, not sampler options, and never enter the sampler
+    namespace.
 
     Ordinary results also carry ``log_prior_volume_fraction`` and, when the
     sampler reports a finite ``logZ``, ``logZ_corrected`` (``logZ`` minus
