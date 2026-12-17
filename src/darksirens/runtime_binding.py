@@ -82,8 +82,10 @@ from darksirens.selection.log_mu_table import (
     check_inside_table,
     load_log_mu_table,
     log_mu_table_arrays,
+    log_mu_table_settings,
     make_plan_log_mu_fn,
     prior_escapes,
+    settings_differences,
 )
 
 _CHIEFF_FIT_COLUMNS = ("m1det", "q", "dL", "chieff")
@@ -1719,8 +1721,8 @@ def _resolve_log_mu_table(analysis, table) -> LogMuTable:
         complete-catalog one, a sampled parameter is not an axis, an axis or a
         fixed value is not a parameter of the analysis, a parameter the
         analysis holds fixed is not an axis and is missing from the table's
-        fixed values or differs from them, or the table does not span the
-        prior.
+        fixed values or differs from them, the table records no settings or
+        others than the analysis's, or the table does not span the prior.
     """
     if isinstance(table, (str, os.PathLike)):
         table = load_log_mu_table(table)
@@ -1735,6 +1737,17 @@ def _resolve_log_mu_table(analysis, table) -> LogMuTable:
         raise ValueError(
             "a log mu table applies to spectral, incomplete-catalog, and "
             f"complete-catalog analyses, not {type(analysis.redshift).__name__}"
+        )
+    if not table.settings:
+        raise ValueError(
+            "the log mu table does not record the settings it was built for; build it "
+            "with build_log_mu_table or set settings=log_mu_table_settings(analysis)"
+        )
+    differ = settings_differences(table.settings, log_mu_table_settings(analysis))
+    if differ:
+        raise ValueError(
+            "the log mu table was built for an analysis with other settings:\n  "
+            + "\n  ".join(differ)
         )
     by_name = _population_labels_by_name(analysis)
     fixed_labels = {by_name.get(key, key) for key in table.fixed}
@@ -1837,31 +1850,34 @@ def _population_labels_by_name(analysis) -> dict[str, str]:
     }
 
 
-def _placeholder_selection(events):
+def _placeholder_selection(events, table):
     """Build a selection store with no live injection for a log mu table run.
 
     The likelihood takes an injection store even when a log mu table supplies
     the selection integral. The placeholder's one injection, the first PE
-    sample of ``events``, has a zero prior weight: a selection sum over it is
-    empty, so any path that reads it gives ``mu = 0`` and a log-likelihood of
+    sample of ``events``, has a zero prior weight. A selection sum over it is
+    empty: any path that reads it gives ``mu = 0`` and a log-likelihood of
     ``-inf``.
 
     Parameters
     ----------
     events : GWStore
         Event store of the run.
+    table : LogMuTable
+        Table that supplies the selection integral.
 
     Returns
     -------
     SelectionStore
-        Store of one injection with zero prior weight.
+        Store of one injection with zero prior weight and the attributes of
+        the injection file the table was built from.
     """
     return SelectionStore(
         format_version=events.format_version,
-        path="<log mu table placeholder>",
+        path="<injections of the log mu table>",
         fit_columns=events.fit_columns,
         columns={key: np.asarray(value)[:1] for key, value in events.columns.items()},
-        attrs={},
+        attrs=table.injection_attrs,
         n_injections=1,
         ndraw=1,
         prior_wt=np.zeros(1),
@@ -1910,11 +1926,12 @@ def bind_analysis(
     table file, read in place of the sum over ``injections``, which must then
     be omitted. It applies to spectral, incomplete-catalog, and
     complete-catalog analyses whose sampled parameters are all axes of the
-    table, whose prior it spans, and whose fixed values it records; anything
-    else raises ``ValueError``. A ``theta`` outside the table raises
-    ``ValueError`` when the binding is called eagerly and gives ``-inf`` when
-    it is traced. The table's errors set the ``N_eff`` that the guards and
-    ``selection_mc_correction`` read.
+    table, whose prior it spans, and whose fixed values and settings it
+    records; anything else raises ``ValueError``. The injection attributes it
+    records are checked against ``events`` as an injection file's are. A
+    ``theta`` outside the table raises ``ValueError`` when the binding is
+    called eagerly and gives ``-inf`` when it is traced. The table's errors set
+    the ``N_eff`` that the guards and ``selection_mc_correction`` read.
     """
     if not isinstance(analysis, Analysis):
         raise TypeError("analysis must be the Analysis returned by ds.model")
@@ -1937,7 +1954,7 @@ def bind_analysis(
                 UserWarning,
                 stacklevel=2,
             )
-        injections = _placeholder_selection(events)
+        injections = _placeholder_selection(events, log_mu_table)
     if not isinstance(injections, SelectionStore):
         raise TypeError(
             "injections must be the SelectionStore returned by ds.load_injections"
@@ -1972,11 +1989,10 @@ def bind_analysis(
     sky_use = _injection_sky_use(analysis)
     if sky_use is not None:
         require_selection_sky(injections, sky_use)
-    if log_mu_table is None:
-        # Per-store gates only compare each file against the model. The pairing
-        # contract is what makes numerator and denominator the same estimand.
-        require_matching_contract(events, injections)
-        warn_pair_cosmology(events, injections)
+    # Per-store gates only compare each file against the model. The pairing
+    # contract is what makes numerator and denominator the same estimand.
+    require_matching_contract(events, injections)
+    warn_pair_cosmology(events, injections)
 
     model_operands = None
     lowp = {}

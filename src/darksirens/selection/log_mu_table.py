@@ -22,6 +22,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from darksirens.cosmology._interpolation import interpnd
+from darksirens.inference.run_fingerprint import canonical_semantic, core_numerics_semantic
+from darksirens.population.registry import ensure_pairing_grid_covers
 
 # Written to and required in every table file.
 FORMAT_VERSION = "darksirens-log-mu-table-1.0"
@@ -51,6 +53,12 @@ class LogMuTable:
         Value of every parameter held fixed when the table was built, by label
         or ASCII name. Binding requires it to hold every parameter the analysis
         fixes that is not an axis, at the analysis's value.
+    settings : mapping, optional
+        :func:`log_mu_table_settings` of the analysis the table was built for.
+        Binding refuses a table without it.
+    injection_attrs : mapping, optional
+        Attributes of the injection file the table was built from. Binding
+        checks them against the event file as it checks an injection file.
 
     Raises
     ------
@@ -68,6 +76,8 @@ class LogMuTable:
     log_mu_err: np.ndarray
     interp_err: float
     fixed: Mapping[str, float] = field(default_factory=dict)
+    settings: Mapping = field(default_factory=dict)
+    injection_attrs: Mapping = field(default_factory=dict)
 
     def __post_init__(self):
         labels = tuple(self.labels)
@@ -113,6 +123,8 @@ class LogMuTable:
             ("log_mu_err", log_mu_err),
             ("interp_err", interp_err),
             ("fixed", fixed),
+            ("settings", dict(self.settings)),
+            ("injection_attrs", dict(self.injection_attrs)),
         ):
             object.__setattr__(self, name, value)
 
@@ -127,6 +139,103 @@ class LogMuTable:
             added in quadrature, in nats.
         """
         return float(np.sqrt(float(np.max(self.log_mu_err)) ** 2 + self.interp_err ** 2))
+
+
+def _catalog_identity(store) -> dict:
+    """Return the resolution, depth, and SHA-256 of a catalog store.
+
+    Parameters
+    ----------
+    store : CatalogStore
+        Catalog of an analysis.
+
+    Returns
+    -------
+    dict
+        ``nside``, ``z_depth``, and ``sha256``, the digest of the pixel ids,
+        galaxy counts, redshifts, redshift errors, and weights.
+    """
+    h = hashlib.sha256()
+    catalog = store.catalog
+    for array in (
+        catalog.unique_pixels, catalog.ngals, catalog.zgals, catalog.dzgals, catalog.wgals
+    ):
+        if array is None:
+            h.update(b"None")
+            continue
+        a = np.ascontiguousarray(np.asarray(array))
+        h.update(f"{a.dtype.str}{a.shape}".encode())
+        h.update(a.data)
+    return {"nside": store.nside, "z_depth": store.z_depth, "sha256": h.hexdigest()}
+
+
+def log_mu_table_settings(analysis) -> dict:
+    """Return the settings of an analysis that its selection integral depends on.
+
+    Parameters
+    ----------
+    analysis : Analysis
+        Analysis returned by ``ds.model``.
+
+    Returns
+    -------
+    dict
+        JSON-safe record of the population model, the type of analysis, the
+        catalog and its settings, the redshift horizons, the angular model,
+        and the numerical settings of the run fingerprint.
+    """
+    population, plan = analysis.population, analysis.parameters
+    # Size the opt-in pairing grid as binding does, so the record matches before and after.
+    ensure_pairing_grid_covers(
+        population.model_name,
+        shared_beta=population.shared_beta,
+        shared_spin=population.shared_spin,
+        shared_gamma=population.shared_gamma,
+    )
+    store = getattr(analysis.redshift, "catalog", None)
+    return canonical_semantic({
+        "population": {
+            "model": population.model_name,
+            "shared_beta": population.shared_beta,
+            "shared_spin": population.shared_spin,
+            "shared_gamma": population.shared_gamma,
+        },
+        "redshift": type(analysis.redshift).__name__,
+        "catalog": None if store is None else _catalog_identity(store),
+        "catalog_model": plan.catalog_model_settings,
+        "n0_units": plan.n0_units,
+        "z_horizons": dict(plan.z_horizons),
+        "angular_model": analysis.angular_model,
+        "numerics": core_numerics_semantic(),
+    })
+
+
+def settings_differences(table_settings, analysis_settings, path="") -> list[str]:
+    """Return one line per setting that differs between a table and an analysis.
+
+    Parameters
+    ----------
+    table_settings, analysis_settings : mapping
+        Records of :func:`log_mu_table_settings`.
+    path : str, optional
+        Dotted name of the settings compared.
+
+    Returns
+    -------
+    list of str
+        ``name: analysis X, table Y`` for each difference. Empty if they agree.
+    """
+    if not (isinstance(table_settings, Mapping) and isinstance(analysis_settings, Mapping)):
+        if table_settings == analysis_settings:
+            return []
+        return [f"{path}: analysis {analysis_settings!r}, table {table_settings!r}"]
+    return [
+        line
+        for key in sorted(set(table_settings) | set(analysis_settings))
+        for line in settings_differences(
+            table_settings.get(key), analysis_settings.get(key), f"{path}.{key}" if path else key
+        )
+    ]
 
 
 def check_axes_cover_sampled(
@@ -220,15 +329,22 @@ def load_log_mu_table(path) -> LogMuTable:
                 raise ValueError("the attributes interp_err and fixed are required")
             interp_err = f.attrs["interp_err"]
             fixed = json.loads(f.attrs["fixed"])
-            if not isinstance(fixed, dict):
-                raise ValueError("fixed must be a JSON object")
-        return LogMuTable(labels, nodes, log_mu, log_mu_err, interp_err, fixed)
+            settings = json.loads(_read(f, "settings"))
+            if not (isinstance(fixed, dict) and isinstance(settings, dict)):
+                raise ValueError("fixed and settings must be JSON objects")
+            if not isinstance(f.get("injection_attrs"), h5py.Group):
+                raise ValueError("no group 'injection_attrs'")
+            attrs = {
+                key: value.decode() if isinstance(value, bytes) else value
+                for key, value in f["injection_attrs"].attrs.items()
+            }
+        return LogMuTable(labels, nodes, log_mu, log_mu_err, interp_err, fixed, settings, attrs)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"log mu table {str(path)!r}: {exc}") from None
 
 
 def save_log_mu_table(path, table: LogMuTable) -> None:
-    """Write a table, including its error budget and fixed values.
+    """Write a table, including its error budget and its records.
 
     Parameters
     ----------
@@ -247,6 +363,8 @@ def save_log_mu_table(path, table: LogMuTable) -> None:
             grp.create_dataset(str(i), data=n)
         f.create_dataset("log_mu", data=table.log_mu)
         f.create_dataset("log_mu_err", data=table.log_mu_err)
+        f.create_dataset("settings", data=json.dumps(table.settings))
+        f.create_group("injection_attrs").attrs.update(table.injection_attrs)
 
 
 def log_mu_table_arrays(table: LogMuTable) -> dict:
@@ -409,12 +527,11 @@ def check_inside_table(table: LogMuTable, values: Mapping[str, object]) -> None:
 
 
 def log_mu_table_digest(table: LogMuTable) -> str:
-    """Return the SHA-256 of the table's values, whatever its axes are named.
+    """Return the SHA-256 of a table's axes, values, errors, fixed values, and settings.
 
-    The digest covers the nodes, ``log_mu``, ``log_mu_err``, ``interp_err``,
-    and the fixed values, as little-endian float64, not the axis labels or
-    the keys of ``fixed``: a table that names a population parameter by label
-    and one that names it by ASCII name have the same digest.
+    Axes and fixed values enter under the names the table gives them. A bound
+    table names them by label. ``injection_attrs`` does not enter: no
+    likelihood value depends on it.
 
     Parameters
     ----------
@@ -426,10 +543,9 @@ def log_mu_table_digest(table: LogMuTable) -> str:
     str
         Hexadecimal digest.
     """
-    h = hashlib.sha256()
-    fixed = np.sort(np.fromiter(table.fixed.values(), dtype=np.float64, count=len(table.fixed)))
-    arrays = (*table.nodes, table.log_mu, table.log_mu_err, [table.interp_err], fixed)
-    for array in arrays:
+    names = {"labels": table.labels, "fixed": table.fixed, "settings": table.settings}
+    h = hashlib.sha256(json.dumps(names, sort_keys=True).encode())
+    for array in (*table.nodes, table.log_mu, table.log_mu_err, [table.interp_err]):
         a = np.ascontiguousarray(np.asarray(array, dtype="<f8"))
         h.update(str(a.shape).encode())
         h.update(a.tobytes())
@@ -442,6 +558,7 @@ __all__ = [
     "MAX_RECOMMENDED_AXES",
     "load_log_mu_table",
     "log_mu_table_digest",
+    "log_mu_table_settings",
     "make_log_mu_interpolator",
     "save_log_mu_table",
 ]

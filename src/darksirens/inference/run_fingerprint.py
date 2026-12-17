@@ -331,10 +331,8 @@ def parameter_plan_semantic(plan) -> dict:
 #     binding records "none" and a binding under "farr" keeps its old digest.
 #   * log_mu_table reads the selection integral and its N_eff from a table
 #     instead of the injections.  It is recorded as the digest of the table's
-#     nodes, values, errors, and fixed values, not of the names of its axes,
-#     so a table records one entry whether it names a population parameter by
-#     label or by ASCII name.  The mapping form, which cannot resolve those
-#     names, records the same entry.
+#     axes, nodes, values, errors, fixed values, and settings.  A binding names
+#     the axes by label.  The mapping form keeps the names the table gives.
 # sel_batch_size and pe_event_block are layout only.  A selection batch is a
 # log-sum-exp over a disjoint slice of the injections, combined by another
 # log-sum-exp (log-sum-exp is additive over disjoint index sets); the padding
@@ -620,8 +618,8 @@ def core_numerics_semantic(likelihood=None) -> dict:
     opt-in pairing m1 grid on, a binding's ``normalization_grids`` are the
     grid sized for its own population model (what its likelihood traces
     with); without a binding they are the process's current settings.
-    A binding with a ``log_mu_table`` also adds the table's digest there, so
-    every binding without one keeps its digest.
+    A binding with a ``log_mu_table`` also adds the table's digest there.
+    Every binding without one keeps its digest.
     """
 
     from darksirens.catalog.settings import catalog_evaluation_settings

@@ -20,6 +20,7 @@ from darksirens.runtime_binding import bind_analysis
 from darksirens.selection.log_mu_table import (
     LogMuTable,
     load_log_mu_table,
+    log_mu_table_settings,
     make_log_mu_interpolator,
     save_log_mu_table,
 )
@@ -51,6 +52,7 @@ def _table(kind="spectral", slope=-3.0, err=1e-3, interp_err=0.05):
     return LogMuTable(
         labels=("H0",), nodes=(H0_NODES,), log_mu=log_mu, log_mu_err=np.full_like(log_mu, err),
         interp_err=interp_err, fixed=_analysis(kind).parameters.fixed_values(),
+        settings=log_mu_table_settings(_analysis(kind)), injection_attrs={"campaign": "fixture"},
     )
 
 
@@ -61,6 +63,7 @@ def test_round_trip_and_interpolation(tmp_path):
     save_log_mu_table(path, _table())
     table = load_log_mu_table(path)
     assert table.labels == ("H0",) and table.fixed == _table().fixed
+    assert table.settings == _table().settings and table.injection_attrs == {"campaign": "fixture"}
     np.testing.assert_array_equal(table.log_mu, _table().log_mu)
     fn = make_log_mu_interpolator(table)
     log_mu, n_eff = fn([H0_NODES[2]])
@@ -86,7 +89,10 @@ def test_round_trip_and_interpolation(tmp_path):
         ("interp_err", None, "interp_err and fixed are required"),
         ("interp_err", np.zeros(2), ""),
         ("fixed", None, "interp_err and fixed are required"),
-        ("fixed", "[]", "must be a JSON object"),
+        ("fixed", "[]", "must be JSON objects"),
+        ("settings", None, "no dataset 'settings'"),
+        ("settings", "[]", "must be JSON objects"),
+        ("injection_attrs", None, "no group 'injection_attrs'"),
         ("fixed", '{"Om0": null}', ""),
         ("fixed", '{"Om0": {"value": 0.3}}', ""),
     ):
@@ -220,7 +226,7 @@ def test_table_must_cover_every_sampled_parameter_and_the_prior():
         rest = {key: value for key, value in fixed.items() if key not in labels}
         with pytest.raises(ValueError, match=match):
             bind_analysis(spectral, events=events, log_mu_table=LogMuTable(
-                labels, nodes, grid, grid, 0.0, fixed=rest
+                labels, nodes, grid, grid, 0.0, fixed=rest, settings=_table().settings
             ))
     missing = {key: value for key, value in fixed.items() if key != "Om0"}
     for table_fixed, match in (
@@ -232,6 +238,34 @@ def test_table_must_cover_every_sampled_parameter_and_the_prior():
         table = replace(_table(), fixed=table_fixed)
         with pytest.raises(ValueError, match=match):
             bind_analysis(spectral, events=events, log_mu_table=table)
+    # Every setting the selection integral depends on is compared.
+    with pytest.raises(ValueError, match="does not record the settings"):
+        bind_analysis(spectral, events=events, log_mu_table=replace(_table(), settings={}))
+    fixed_pop = Population(MODEL, fixed=ALL_POP)
+    horizon = model(cosmology=COSMOLOGY, population=fixed_pop, selection_z_horizon=0.105)
+    complete = _analysis("complete")
+    catalog = complete.redshift.catalog
+    moved = replace(catalog, catalog=catalog.catalog._replace(zgals=catalog.catalog.zgals + 1e-3))
+    other_catalog = replace(complete, redshift=replace(complete.redshift, catalog=moved))
+    for analysis, kind, match in (
+        (horizon, "spectral", "z_horizons.selection_z_horizon: analysis 0.105, table None"),
+        (complete, "spectral", "redshift: analysis 'CompleteCatalogRedshift'"),
+        (other_catalog, "complete", "catalog.sha256: analysis"),
+        (replace(spectral, angular_model="other"), "spectral", "angular_model: analysis 'other'"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            bind_analysis(analysis, events=events, log_mu_table=_table(kind))
+    for name, value in (("model", "other"), ("shared_beta", False)):
+        settings = _table().settings
+        settings["population"] = settings["population"] | {name: value}
+        with pytest.raises(ValueError, match=f"population.{name}: analysis"):
+            bind_analysis(spectral, events=events, log_mu_table=replace(_table(), settings=settings))
+    # The events must have been selected by the cut the table's injections were.
+    cut = replace(events, attrs={"far_max": 0.5})
+    with pytest.raises(RuntimeError, match="select their events differently"):
+        bind_analysis(spectral, events=cut, log_mu_table=replace(
+            _table(), injection_attrs={"far_threshold": 1.0}
+        ))
     with pytest.raises(TypeError, match="must be a LogMuTable or the path"):
         bind_analysis(spectral, events=events, log_mu_table=3.0)
     with pytest.raises(ValueError, match="injections must be omitted"):
@@ -244,7 +278,7 @@ def test_table_must_cover_every_sampled_parameter_and_the_prior():
 
 def test_table_enters_the_fingerprint(tmp_path):
     """Check that the run fingerprint records a digest of the table, the same for a path, an
-    object, and a mapping, whatever the axes are named, and nothing without a table."""
+    object, and a mapping, and nothing without a table."""
     events, injections = _stores()
     path = tmp_path / "log_mu.h5"
     save_log_mu_table(path, _table())
@@ -254,7 +288,11 @@ def test_table_enters_the_fingerprint(tmp_path):
     assert likelihood_options_semantic({"log_mu_table": path})["log_mu_table"] == entry
     plain = bind_analysis(_analysis("spectral"), events=events, injections=injections)
     assert "log_mu_table" not in likelihood_options_semantic(plain)
-    for other in (_table(slope=-2.0), _table(err=2e-3), _table(interp_err=0.06)):
+    for other in (
+        _table(slope=-2.0), _table(err=2e-3), _table(interp_err=0.06),
+        replace(_table(), labels=("H1",)), replace(_table(), settings={}),
+        replace(_table(), fixed=_table().fixed | {"w0": -0.9}),
+    ):
         assert likelihood_options_semantic({"log_mu_table": other})["log_mu_table"] != entry
     with pytest.raises(TypeError, match="must be a LogMuTable or the path"):
         likelihood_options_semantic({"log_mu_table": 3.0})
@@ -283,7 +321,7 @@ def test_table_axes_can_be_any_parameter_of_the_analysis():
     rest["PL.m_min"] = rest.pop(LABELS[2])
     table = LogMuTable(
         labels=labels, nodes=nodes, log_mu=log_mu, log_mu_err=np.zeros_like(log_mu),
-        interp_err=0.0, fixed=rest,
+        interp_err=0.0, fixed=rest, settings=log_mu_table_settings(analysis),
     )
     # An axis or a fixed value may be given by the parameter's ASCII name.
     named = replace(table, labels=("H0", "PL.alpha", "Om0", "w0", LABELS[0]))
@@ -294,6 +332,10 @@ def test_table_axes_can_be_any_parameter_of_the_analysis():
     theta = np.array([at[label] for label in plan.labels])
     want = 0.1 * at["H0"] + 2.0 * at[free] + 0.01 * at["H0"] * at[free] - 3.0 * held["Om0"]
     np.testing.assert_allclose(float(bound.diagnostics(theta).log_mu), want, rtol=1e-12)
+    # Both namings bind to one digest. Tables with two axes swapped do not share it.
     entry = likelihood_options_semantic(bound)["log_mu_table"]
-    for source in (named, table):
-        assert likelihood_options_semantic({"log_mu_table": source})["log_mu_table"] == entry
+    with pytest.warns(UserWarning, match="5 axes"):
+        by_label = bind_analysis(analysis, events=events, log_mu_table=table)
+    assert likelihood_options_semantic(by_label)["log_mu_table"] == entry
+    swapped = replace(table, labels=("H0", free, "w0", "Om0", LABELS[0]))
+    assert likelihood_options_semantic({"log_mu_table": swapped})["log_mu_table"] != entry
