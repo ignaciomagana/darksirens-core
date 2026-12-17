@@ -157,6 +157,7 @@ def log_likelihood(
     pe_event_block=None,
     compute_dtype=None,
     selection_mc_correction=None,
+    host_sum=None,
     log_mu_table=None,
 ):
     """Bind an ordinary analysis to its stores: a callable ``theta -> log L``.
@@ -180,6 +181,7 @@ def log_likelihood(
         pe_event_block=pe_event_block,
         compute_dtype=compute_dtype,
         selection_mc_correction=selection_mc_correction,
+        host_sum=host_sum,
         log_mu_table=log_mu_table,
     )
 
@@ -197,6 +199,7 @@ def infer(
     compute_dtype=None,
     selection_mc_correction=None,
     guard_report=True,
+    host_sum=None,
     log_mu_table=None,
     **sampler_options,
 ):
@@ -221,6 +224,7 @@ def infer(
         compute_dtype=compute_dtype,
         selection_mc_correction=selection_mc_correction,
         guard_report=guard_report,
+        host_sum=host_sum,
         log_mu_table=log_mu_table,
         **sampler_options,
     )

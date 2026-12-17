@@ -87,6 +87,7 @@ _INFER_KEYWORDS = (
     "pe_event_block",
     "compute_dtype",
     "guard_report",
+    "host_sum",
     "log_mu_table",
 )
 
@@ -626,6 +627,7 @@ def _bind_ordinary(
     pe_event_block,
     compute_dtype,
     selection_mc_correction=None,
+    host_sum=None,
     log_mu_table=None,
 ):
     """Bind an ordinary analysis with the likelihood options of :func:`infer`."""
@@ -642,6 +644,8 @@ def _bind_ordinary(
         likelihood_options["compute_dtype"] = compute_dtype
     if selection_mc_correction is not None:
         likelihood_options["selection_mc_correction"] = selection_mc_correction
+    if host_sum is not None:
+        likelihood_options["host_sum"] = host_sum
     if log_mu_table is not None:
         likelihood_options["log_mu_table"] = log_mu_table
 
@@ -664,13 +668,14 @@ def log_likelihood(
     pe_event_block=None,
     compute_dtype=None,
     selection_mc_correction=None,
+    host_sum=None,
     log_mu_table=None,
 ):
     """Bind an ordinary analysis to its stores: the log-likelihood :func:`infer` samples.
 
     Returns a callable ``theta -> log L`` (a
     :class:`~darksirens.runtime_binding.BoundAnalysis`), bound exactly as
-    :func:`infer` binds it, with the same seven likelihood options. ``theta``
+    :func:`infer` binds it, with the same eight likelihood options. ``theta``
     has one value per ``analysis.parameters.labels`` entry, in that order;
     the call is jitted and returns a JAX scalar. With no sampler to resolve
     against, ``selection_neff_guard="auto"`` is the hard guard (``-inf``
@@ -697,6 +702,7 @@ def log_likelihood(
         pe_event_block=pe_event_block,
         compute_dtype=compute_dtype,
         selection_mc_correction=selection_mc_correction,
+        host_sum=host_sum,
         log_mu_table=log_mu_table,
     )
 
@@ -714,6 +720,7 @@ def infer(
     compute_dtype=None,
     selection_mc_correction=None,
     guard_report=True,
+    host_sum=None,
     log_mu_table=None,
     **sampler_options,
 ):
@@ -721,7 +728,7 @@ def infer(
 
     Ordinary analyses retain the existing API and require both standardized GW
     stores. An :class:`InferenceTarget` already owns its likelihood, so stores
-    and the seven likelihood options below must be omitted. Backend-specific
+    and the eight likelihood options below must be omitted. Backend-specific
     options keep their existing names. A keyword that neither ``infer`` nor
     any sampler backend reads (a misspelling, or another surface's name such
     as ``bind_analysis``'s ``selection_neff_soft_guard``) raises
@@ -745,7 +752,9 @@ def infer(
     :func:`darksirens.runtime_binding.bind_analysis`, a
     :class:`~darksirens.selection.log_mu_table.LogMuTable` or the path of a
     table file. An ordinary analysis given one takes ``events`` and no
-    ``injections``. These seven names
+    ``injections``. ``host_sum`` is the opt-in host-sum PE estimator of a
+    complete-catalog analysis, a
+    :class:`~darksirens.likelihood.host_sum.HostSum`. These eight names
     are likelihood options, not sampler options, and never enter the sampler
     namespace.
 
@@ -861,6 +870,11 @@ def infer(
                 "omitted for an InferenceTarget; build the target's likelihood with "
                 "them instead"
             )
+        if host_sum is not None:
+            raise TypeError(
+                "host_sum must be omitted for an InferenceTarget; build the "
+                "target's likelihood with it instead"
+            )
         if log_mu_table is not None:
             raise TypeError(
                 "log_mu_table must be omitted for an InferenceTarget, which does not "
@@ -962,6 +976,7 @@ def infer(
         pe_event_block=pe_event_block,
         compute_dtype=compute_dtype,
         selection_mc_correction=selection_mc_correction,
+        host_sum=host_sum,
         log_mu_table=log_mu_table,
     )
 
