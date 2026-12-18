@@ -407,6 +407,9 @@ user typed them rather than as a silent `-inf`:
 - `ds.model(..., completeness="complete")` gives a galaxy-free catalog row zero
   host mass by default (`empty_policy="zero"`, the frozen behavior); the
   comoving-volume fallback is the explicit opt-in `empty_policy="volume"`.
+- `ds.model(..., completeness="complete", selection_redshift_prior="catalog_nz")`
+  (opt-in) weights the injections by the catalog's sky-averaged n(z) instead
+  of the per-pixel catalog prior; the injections then need no sky positions.
 - `ds.infer` refuses a PE store and an injection store that declare different
   gwcat pairing contracts, and warns when their declared cosmologies differ.
 - `ds.infer(..., selection_neff_guard="auto"|"hard"|"soft")` selects the

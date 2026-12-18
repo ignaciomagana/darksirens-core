@@ -88,6 +88,9 @@ def model(
     mixture_density=None,
     selection_z_horizon=None,
     pop_z_horizon=None,
+    selection_redshift_prior=None,
+    selection_nz_dz=None,
+    selection_nz_table=None,
 ):
     """Construct a typed ordinary analysis without executing inference."""
     configure_jax_runtime()
@@ -118,6 +121,9 @@ def model(
         mixture_density=mixture_density,
         selection_z_horizon=selection_z_horizon,
         pop_z_horizon=pop_z_horizon,
+        selection_redshift_prior=selection_redshift_prior,
+        selection_nz_dz=selection_nz_dz,
+        selection_nz_table=selection_nz_table,
     )
 
 

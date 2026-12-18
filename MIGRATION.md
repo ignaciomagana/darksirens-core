@@ -1856,6 +1856,26 @@ by `save_log_mu_table` (format `darksirens-log-mu-table-1.0`).
   the run fingerprint, whose `log_mu_table` entry appears only with a table.
 - **Tests.** `tests/test_log_mu_table.py`.
 
+### Catalog n(z) selection prior `selection_redshift_prior` (opt-in, default unchanged)
+
+`model(..., completeness="complete")` takes `selection_redshift_prior="catalog_nz"`,
+`selection_nz_dz=` (default 0.005), and `selection_nz_table=(z_edges, counts)`
+(`darksirens.selection.catalog_nz`).
+
+- **What changes.** The injections' redshift prior is the catalog's
+  sky-averaged n(z) up to the smaller set horizon, else the catalog's
+  `z_depth`, instead of the per-pixel catalog prior. Each galaxy is weighted
+  by its share of its pixel's weight, and the redshifts are read as exact.
+  The PE side is unchanged.
+  A selection store without `ra` and `dec` binds for an isotropic analysis.
+  `model` refuses the options outside a conditional complete catalog.
+- **Records.** `ParameterPlan.catalog_model` records the prior with
+  `selection_nz_dz` or `selection_nz_table_sha256`, so the run fingerprint and
+  a log mu table's `settings` tell it from the per-pixel prior.
+- **Unchanged.** Every analysis without the option: its plan, likelihood, and
+  fingerprint.
+- **Tests.** `tests/test_selection_catalog_nz.py`.
+
 ## Review fixes (2026-11-07)
 
 A review of the selection-term, sky-optional, compile-memory, preflight and

@@ -28,6 +28,8 @@ from darksirens.analysis import (
     catalog_kernel_pins_active,
     catalog_label_suffix,
     kernel_pin_applies,
+    selection_nz_record,
+    selection_nz_z_max,
 )
 from darksirens.catalog.compact import compact_pe_selection_catalog
 from darksirens.catalog.completeness import (
@@ -70,6 +72,11 @@ from darksirens.likelihood.hierarchical import (
     spectral_siren_log_likelihood,
 )
 from darksirens.population import ensure_pairing_grid_covers, get_model
+from darksirens.selection.catalog_nz import (
+    CatalogNz,
+    catalog_nz_density,
+    tabulated_nz_density,
+)
 from darksirens.selection.gw import (
     DEFAULT_MAX_LIKELIHOOD_VARIANCE,
     DEFAULT_SELECTION_MC_CORRECTION,
@@ -219,10 +226,16 @@ def _injection_sky_use(analysis: Analysis) -> str | None:
     A catalog analysis places every injection in a catalog pixel, and an
     anisotropic angular model weights it by its direction. A spectral or
     bright-siren analysis with an isotropic angular model reads neither (its
-    injections all sit in pixel 0).
+    injections all sit in pixel 0), and neither does a complete-catalog
+    analysis with ``selection_redshift_prior="catalog_nz"``.
     """
-    if not isinstance(analysis.redshift, (SpectralRedshift, BrightRedshift)):
-        return f"a catalog analysis ({type(analysis.redshift).__name__})"
+    redshift = analysis.redshift
+    sky_averaged = (
+        isinstance(redshift, CompleteCatalogRedshift)
+        and redshift.selection_redshift_prior == "catalog_nz"
+    )
+    if not sky_averaged and not isinstance(redshift, (SpectralRedshift, BrightRedshift)):
+        return f"a catalog analysis ({type(redshift).__name__})"
     if analysis.angular_model != "isotropic":
         return f"the angular model {analysis.angular_model!r}"
     return None
@@ -591,6 +604,8 @@ class BoundAnalysis:
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION
     # Opt-in tabulated selection integral (selection.log_mu_table.LogMuTable).
     log_mu_table: Any = None
+    # The catalog n(z) of selection_redshift_prior="catalog_nz"; None otherwise.
+    selection_nz: Any = None
     # model_operands, with the arrays of the log mu table when one is bound.
     _traced_operands: Any = field(init=False, repr=False, compare=False)
     _log_likelihood: Any = field(init=False, repr=False, compare=False)
@@ -608,6 +623,7 @@ class BoundAnalysis:
         if isinstance(self.analysis.redshift, FieldCatalogMixtureRedshift):
             _require_admissible_mixture_pins(self.analysis, self.model_operands)
         _require_bound_operands(self)
+        _require_selection_nz(self)
         if self.kernel_pin is not None:
             _require_admissible_kernel_pin(
                 self.analysis, self.catalog, self.kernel_pin, self.z_depth
@@ -944,6 +960,8 @@ class BoundAnalysis:
             )
 
         if isinstance(self.analysis.redshift, CompleteCatalogRedshift):
+            if self.selection_nz is not None:
+                ordinary_common["selection_nz"] = self.selection_nz
             return complete_catalog_siren_log_likelihood(
                 cosmology,
                 catalog_params,
@@ -1180,6 +1198,62 @@ def _require_bound_operands(bound) -> None:
                 + ("none" if operands is None else f"{type(operands).__name__} operands")
                 + "; bind the analysis with bind_analysis"
             )
+
+
+def _require_selection_nz(bound) -> None:
+    """Refuse a binding whose catalog n(z) is not the one its analysis builds.
+
+    Parameters
+    ----------
+    bound : BoundAnalysis
+        Binding to check.
+
+    Raises
+    ------
+    ValueError
+        If the analysis's redshift model and plan disagree on the prior, the
+        binding's ``selection_nz`` differs from :func:`_bind_selection_nz` of
+        its analysis, or a per-pixel binding holds injections without a
+        catalog row.
+    """
+    analysis = bound.analysis
+    recorded = {
+        key: value
+        for key, value in analysis.parameters.catalog_model_settings.items()
+        if key.startswith("selection_")
+    }
+    if recorded != selection_nz_record(analysis.redshift):
+        raise ValueError(
+            "the redshift model of the analysis and its ParameterPlan disagree on "
+            "selection_redshift_prior; build the analysis with ds.model"
+        )
+    want = _bind_selection_nz(analysis)
+    nz = bound.selection_nz
+    if want is None and nz is None:
+        # A binding made for the catalog n(z) gives its injections row -1.
+        if isinstance(analysis.redshift, CompleteCatalogRedshift) and np.any(
+            np.asarray(bound.gw_selection.pixels) < 0
+        ):
+            raise ValueError(
+                "the injections of this BoundAnalysis have no catalog rows, as in a binding "
+                "made for selection_redshift_prior='catalog_nz', but the analysis uses the "
+                "per-pixel prior; bind the analysis with bind_analysis"
+            )
+        return
+    if (
+        want is not None
+        and isinstance(nz, CatalogNz)
+        and nz.z_max == want.z_max
+        and np.array_equal(nz.z_centers, want.z_centers)
+        and np.array_equal(nz.density, want.density)
+    ):
+        return
+    raise ValueError(
+        f"the analysis {'has' if want is not None else 'has no'} "
+        "selection_redshift_prior='catalog_nz', but this BoundAnalysis "
+        f"{'does not carry its' if want is not None else 'carries a'} catalog n(z); "
+        "bind the analysis with bind_analysis"
+    )
 
 
 def _trace_settings():
@@ -1890,6 +1964,90 @@ def _placeholder_selection(events, table):
     )
 
 
+def _bind_selection_nz(analysis) -> CatalogNz | None:
+    """Build the catalog n(z) of a ``"catalog_nz"`` analysis.
+
+    Parameters
+    ----------
+    analysis : Analysis
+        Analysis being bound.
+
+    Returns
+    -------
+    CatalogNz or None
+        The n(z) up to :func:`~darksirens.analysis.selection_nz_z_max`, from
+        ``selection_nz_table`` when one is set, else from the catalog. ``None``
+        for every other analysis.
+
+    Raises
+    ------
+    ValueError
+        If ``sigma_kde`` is not fixed, ``delta`` is not fixed at 0, or no
+        horizon is set and the catalog holds galaxies above its ``z_depth``.
+    """
+    redshift = analysis.redshift
+    if (
+        not isinstance(redshift, CompleteCatalogRedshift)
+        or redshift.selection_redshift_prior != "catalog_nz"
+    ):
+        return None
+    fixed_survey = dict(analysis.parameters.fixed_survey)
+    if "sigma_kde" not in fixed_survey or fixed_survey.get("delta") != 0.0:
+        raise ValueError(
+            "the catalog n(z) takes galaxy redshifts as exact: fix sigma_kde and "
+            "set delta to 0 with fixed_survey"
+        )
+    z_max = selection_nz_z_max(redshift, analysis.parameters.z_horizons)
+    catalog = redshift.catalog.catalog
+    if not analysis.parameters.z_horizons:
+        # The PE samples pair with every galaxy, so the n(z) must not stop below one.
+        z = np.asarray(catalog.zgals)
+        real = np.arange(z.shape[1])[None, :] < np.asarray(catalog.ngals)[:, None]
+        if np.any(real & (np.asarray(catalog.wgals) > 0) & (z > z_max)):
+            raise ValueError(
+                f"the catalog holds galaxies above its z_depth = {z_max}, which the PE "
+                "samples pair with but the catalog n(z) would leave out; set pop_z_horizon, "
+                "or selection_z_horizon if no event is detectable beyond it"
+            )
+    if redshift.selection_nz_table is not None:
+        return tabulated_nz_density(*redshift.selection_nz_table, z_max=z_max)
+    return catalog_nz_density(
+        catalog.zgals, catalog.wgals, catalog.ngals, z_max=z_max, dz=redshift.selection_nz_dz
+    )
+
+
+def _warn_kernel_wider_than_nz_bins(analysis, nz) -> None:
+    """Warn when the PE side's redshift kernel is wider than the bins of the catalog n(z).
+
+    Parameters
+    ----------
+    analysis : Analysis
+        A ``"catalog_nz"`` analysis.
+    nz : CatalogNz
+        Its catalog n(z).
+
+    Warns
+    -----
+    RuntimeWarning
+        If ``sigma_kde`` combined with the largest galaxy redshift error
+        exceeds the narrowest bin.
+    """
+    catalog = analysis.redshift.catalog.catalog
+    dzgals = np.asarray(catalog.dzgals)
+    real = np.arange(dzgals.shape[1])[None, :] < np.asarray(catalog.ngals)[:, None]
+    sigma_kde = dict(analysis.parameters.fixed_survey)["sigma_kde"]
+    kernel_width = float(np.hypot(sigma_kde, np.max(np.abs(dzgals[real]), initial=0.0)))
+    bin_width = float(np.min(np.diff(nz.z_centers), initial=nz.z_max))
+    if kernel_width > bin_width:
+        warnings.warn(
+            f"the PE side smooths galaxy redshifts by up to {kernel_width:.3g} (sigma_kde "
+            f"and the redshift errors), wider than the catalog n(z) bins ({bin_width:.3g}); "
+            "the selection term reads the redshifts as exact, so the two terms differ",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+
 def bind_analysis(
     analysis: Analysis,
     *,
@@ -1995,6 +2153,9 @@ def bind_analysis(
     sky_use = _injection_sky_use(analysis)
     if sky_use is not None:
         require_selection_sky(injections, sky_use)
+    selection_nz = _bind_selection_nz(analysis)
+    if selection_nz is not None:
+        _warn_kernel_wider_than_nz_bins(analysis, selection_nz)
     # Per-store gates only compare each file against the model. The pairing
     # contract is what makes numerator and denominator the same estimand.
     require_matching_contract(events, injections)
@@ -2054,10 +2215,16 @@ def bind_analysis(
         global_pe = ang2pix_ring(
             catalog_store.nside, events.columns["ra"], events.columns["dec"]
         )
-        global_sel = ang2pix_ring(
-            catalog_store.nside,
-            injections.columns["ra"],
-            injections.columns["dec"],
+        # The catalog n(z) selection prior places no injection in a pixel, so
+        # the catalog view holds the PE pixels only.
+        global_sel = (
+            np.empty(0, dtype=np.asarray(global_pe).dtype)
+            if sky_use is None
+            else ang2pix_ring(
+                catalog_store.nside,
+                injections.columns["ra"],
+                injections.columns["dec"],
+            )
         )
         # z_max: a real galaxy beyond the redshift grid, in any row of the
         # store, is refused here (validate_catalog says why).
@@ -2080,7 +2247,11 @@ def bind_analysis(
         # kernel sum runs over a redshift window of its row, sized here.
         catalog = _with_kernel_window(analysis, catalog)
         pe_pixels = views.pe_sample_to_row
-        sel_pixels = views.selection_sample_to_row
+        sel_pixels = (
+            np.full(np.shape(injections.columns["dL"]), -1, dtype=np.int32)
+            if sky_use is None
+            else views.selection_sample_to_row
+        )
         selection_completeness = (
             isinstance(analysis.redshift, IncompleteCatalogRedshift)
             and analysis.redshift.selection is not None
@@ -2150,6 +2321,7 @@ def bind_analysis(
         pe_event_block=pe_event_block,
         kernel_pin=kernel_pin,
         log_mu_table=log_mu_table,
+        selection_nz=selection_nz,
         **lowp,
     )
 
