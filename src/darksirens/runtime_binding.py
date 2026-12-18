@@ -72,7 +72,11 @@ from darksirens.likelihood.hierarchical import (
     spectral_siren_log_likelihood,
 )
 from darksirens.population import ensure_pairing_grid_covers, get_model
-from darksirens.selection.catalog_nz import CatalogNz, catalog_nz_density
+from darksirens.selection.catalog_nz import (
+    CatalogNz,
+    catalog_nz_density,
+    tabulated_nz_density,
+)
 from darksirens.selection.gw import (
     DEFAULT_MAX_LIKELIHOOD_VARIANCE,
     DEFAULT_SELECTION_MC_CORRECTION,
@@ -1971,9 +1975,9 @@ def _bind_selection_nz(analysis) -> CatalogNz | None:
     Returns
     -------
     CatalogNz or None
-        The n(z) of the catalog up to
-        :func:`~darksirens.analysis.selection_nz_z_max`. ``None`` for every
-        other analysis.
+        The n(z) up to :func:`~darksirens.analysis.selection_nz_z_max`, from
+        ``selection_nz_table`` when one is set, else from the catalog. ``None``
+        for every other analysis.
 
     Raises
     ------
@@ -1998,6 +2002,8 @@ def _bind_selection_nz(analysis) -> CatalogNz | None:
                 "samples pair with but the catalog n(z) would leave out; set pop_z_horizon, "
                 "or selection_z_horizon if no event is detectable beyond it"
             )
+    if redshift.selection_nz_table is not None:
+        return tabulated_nz_density(*redshift.selection_nz_table, z_max=z_max)
     return catalog_nz_density(
         catalog.zgals, catalog.wgals, catalog.ngals, z_max=z_max, dz=redshift.selection_nz_dz
     )

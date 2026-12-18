@@ -87,6 +87,49 @@ def catalog_nz_density(zgals, wgals, ngals, *, z_max, dz=DEFAULT_CATALOG_NZ_DZ) 
     return _normalized_density(edges, hist, z_max)
 
 
+def tabulated_nz_density(z_edges, counts, *, z_max) -> CatalogNz:
+    """Build the normalized n(z) on ``[0, z_max]`` from a supplied histogram.
+
+    This function can be useful when the user passes only a part of the sky as
+    a catalog (usually for memory reasons), but still needs an all-sky-averaged
+    n(z) for the selection integral.
+
+    Parameters
+    ----------
+    z_edges : array_like
+        Bin edges, starting at 0.
+    counts : array_like
+        Weighted galaxy count of each bin, each galaxy weighted by its weight
+        divided by the total weight of its pixel, as in :func:`catalog_nz_density`.
+    z_max : float
+        Upper edge of the density. Must be one of ``z_edges``; the bins
+        above it are dropped.
+
+    Returns
+    -------
+    CatalogNz
+        Density of the histogram on ``[0, z_max]``.
+
+    Raises
+    ------
+    ValueError
+        If ``z_max`` is not a finite positive bin edge, or the bins below it
+        hold no weight.
+    """
+    z_max = float(z_max)
+    edges = np.asarray(z_edges, dtype=np.float64)
+    counts = np.asarray(counts, dtype=np.float64)
+    if not (np.isfinite(z_max) and z_max > 0.0):
+        raise ValueError(f"z_max must be a finite redshift > 0, got {z_max}")
+    last = int(np.argmin(np.abs(edges - z_max)))
+    if last < 1 or abs(edges[last] - z_max) > 1e-9:
+        raise ValueError(
+            f"z_max={z_max} is not a bin edge of the n(z) table, "
+            f"which spans [{edges[0]}, {edges[-1]}]"
+        )
+    return _normalized_density(edges[: last + 1], counts[:last], z_max)
+
+
 def _normalized_density(edges, hist, z_max) -> CatalogNz:
     """Normalize a weighted histogram to a density at the bin centers.
 
@@ -144,4 +187,5 @@ __all__ = [
     "CatalogNz",
     "catalog_nz_density",
     "log_catalog_nz_prior",
+    "tabulated_nz_density",
 ]

@@ -269,13 +269,17 @@ class CompleteCatalogRedshift:
 
     ``selection_redshift_prior`` is one of :data:`SELECTION_REDSHIFT_PRIORS`,
     the injections' redshift prior; ``selection_nz_dz`` is the bin width of
-    the ``"catalog_nz"`` histogram.
+    the ``"catalog_nz"`` histogram. ``selection_nz_table`` is a supplied
+    ``(z_edges, counts)`` histogram that replaces it, and
+    ``selection_nz_table_sha256`` its digest, the field the dataclass compares.
     """
 
     catalog: Any
     empty_policy: str = "zero"
     selection_redshift_prior: str = "catalog"
     selection_nz_dz: float = DEFAULT_CATALOG_NZ_DZ
+    selection_nz_table: Any = field(default=None, compare=False)
+    selection_nz_table_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -633,7 +637,49 @@ def _resolve_row_fraction(row_fraction, store, *, refuse=True):
     return array, hashlib.sha256(array.tobytes()).hexdigest()
 
 
-def _selection_redshift_prior_setting(prior, dz, completeness):
+def _resolve_selection_nz_table(table):
+    """Check ``model(selection_nz_table=...)`` and freeze it.
+
+    Parameters
+    ----------
+    table : (z_edges, counts)
+        Redshift bin edges, starting at 0 and increasing, and
+        the weighted galaxy count of each bin.
+
+    Returns
+    -------
+    table : tuple of two ndarray
+        ``(z_edges, counts)`` as read-only float64 arrays.
+    digest : str
+        SHA-256 of the two arrays.
+
+    Raises
+    ------
+    ValueError
+        If ``table`` is not such a pair or a count is negative or not finite.
+    """
+    try:
+        z_edges, counts = table
+        z_edges = np.array(z_edges, dtype=np.float64)
+        counts = np.array(counts, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("selection_nz_table must be a (z_edges, counts) pair") from exc
+    if z_edges.ndim != 1 or counts.shape != (z_edges.size - 1,) or counts.size < 1:
+        raise ValueError(
+            "selection_nz_table needs 1-D z_edges and one count per bin, got shapes "
+            f"{z_edges.shape} and {counts.shape}"
+        )
+    if not (np.all(np.isfinite(z_edges)) and z_edges[0] == 0.0 and np.all(np.diff(z_edges) > 0)):
+        raise ValueError("selection_nz_table z_edges must start at 0 and increase")
+    if not (np.all(np.isfinite(counts)) and np.all(counts >= 0.0)):
+        raise ValueError("selection_nz_table counts must be finite and >= 0")
+    z_edges.setflags(write=False)
+    counts.setflags(write=False)
+    digest = hashlib.sha256(z_edges.tobytes() + counts.tobytes()).hexdigest()
+    return (z_edges, counts), digest
+
+
+def _selection_redshift_prior_setting(prior, dz, completeness, table=None):
     """Check the selection redshift prior options of ``model``.
 
     Parameters
@@ -644,24 +690,27 @@ def _selection_redshift_prior_setting(prior, dz, completeness):
         ``selection_nz_dz``.
     completeness : str or None
         ``completeness`` of the analysis.
+    table : (z_edges, counts), optional
+        ``selection_nz_table``.
 
     Returns
     -------
     tuple
-        The resolved ``(prior, dz)``: ``("catalog", DEFAULT_CATALOG_NZ_DZ)``
-        when neither is given.
+        The resolved ``(prior, dz, table, table digest)``: ``("catalog",
+        DEFAULT_CATALOG_NZ_DZ, None, None)`` when none is given.
 
     Raises
     ------
     ValueError
         If an option is set outside ``completeness="complete"``, ``prior`` is
-        unknown, ``dz`` is given without ``"catalog_nz"``, or ``dz`` is invalid.
+        unknown, ``dz`` or ``table`` is given without ``"catalog_nz"``, both
+        are given, or either is invalid.
     """
-    if prior is None and dz is None:
-        return "catalog", DEFAULT_CATALOG_NZ_DZ
+    if prior is None and dz is None and table is None:
+        return "catalog", DEFAULT_CATALOG_NZ_DZ, None, None
     if completeness != "complete":
         raise ValueError(
-            "selection_redshift_prior and selection_nz_dz apply "
+            "selection_redshift_prior, selection_nz_dz, and selection_nz_table apply "
             f"only to completeness='complete', got completeness={completeness!r}"
         )
     prior = "catalog" if prior is None else prior
@@ -670,13 +719,21 @@ def _selection_redshift_prior_setting(prior, dz, completeness):
             f"selection_redshift_prior must be one of {SELECTION_REDSHIFT_PRIORS}, "
             f"got {prior!r}"
         )
+    if table is not None:
+        if prior != "catalog_nz":
+            raise ValueError(
+                "selection_nz_table applies only to selection_redshift_prior='catalog_nz'"
+            )
+        if dz is not None:
+            raise ValueError("selection_nz_table brings its own bins; do not pass selection_nz_dz")
+        return (prior, DEFAULT_CATALOG_NZ_DZ, *_resolve_selection_nz_table(table))
     if dz is None:
-        return prior, DEFAULT_CATALOG_NZ_DZ
+        return prior, DEFAULT_CATALOG_NZ_DZ, None, None
     if prior != "catalog_nz":
         raise ValueError("selection_nz_dz applies only to selection_redshift_prior='catalog_nz'")
     if not (_is_real_number(dz) and math.isfinite(float(dz)) and float(dz) > 0.0):
         raise ValueError(f"selection_nz_dz must be a finite bin width > 0, got {dz!r}")
-    return prior, float(dz)
+    return prior, float(dz), None, None
 
 
 def _resolve_redshift(
@@ -693,6 +750,7 @@ def _resolve_redshift(
     count_ratio_window=None,
     selection_redshift_prior=None,
     selection_nz_dz=None,
+    selection_nz_table=None,
 ):
     count_ratio, count_ratio_window = _default_count_ratio(
         count_ratio,
@@ -741,8 +799,10 @@ def _resolve_redshift(
         raise ValueError(
             f"empty_policy must be 'zero' or 'volume', got {empty_policy!r}"
         )
-    selection_redshift_prior, selection_nz_dz = _selection_redshift_prior_setting(
-        selection_redshift_prior, selection_nz_dz, completeness
+    selection_redshift_prior, selection_nz_dz, selection_nz_table, nz_table_digest = (
+        _selection_redshift_prior_setting(
+            selection_redshift_prior, selection_nz_dz, completeness, selection_nz_table
+        )
     )
 
     if counterparts is not None:
@@ -808,6 +868,8 @@ def _resolve_redshift(
                 empty_policy or "zero",
                 selection_redshift_prior=selection_redshift_prior,
                 selection_nz_dz=selection_nz_dz,
+                selection_nz_table=selection_nz_table,
+                selection_nz_table_sha256=nz_table_digest,
             ),
             _COMPLETE_CATALOG_PRIORS,
         )
@@ -1516,18 +1578,20 @@ def selection_nz_record(redshift) -> dict:
     Returns
     -------
     dict
-        The prior with ``selection_nz_dz``. Empty for every other redshift
-        model or prior.
+        The prior with ``selection_nz_dz``, or with the digest of a
+        ``selection_nz_table``. Empty for every other redshift model or prior.
     """
     if (
         not isinstance(redshift, CompleteCatalogRedshift)
         or redshift.selection_redshift_prior == "catalog"
     ):
         return {}
-    return {
-        "selection_redshift_prior": redshift.selection_redshift_prior,
-        "selection_nz_dz": redshift.selection_nz_dz,
-    }
+    record = {"selection_redshift_prior": redshift.selection_redshift_prior}
+    if redshift.selection_nz_table is None:
+        record["selection_nz_dz"] = redshift.selection_nz_dz
+    else:
+        record["selection_nz_table_sha256"] = redshift.selection_nz_table_sha256
+    return record
 
 
 def _constraint_holds(kind, values) -> bool:
@@ -1864,7 +1928,8 @@ def _catalog_model_record(redshift, labels=(), kernel_pin="auto") -> str:
     ``"pooled"``, so a default count-ratio plan records it. A conditional
     complete catalog records its ``empty_policy`` only when it is the
     opt-in ``"volume"``, and its ``selection_redshift_prior`` with
-    ``selection_nz_dz`` only when it is the opt-in ``"catalog_nz"``.
+    ``selection_nz_dz``, or the digest of a ``selection_nz_table``, only when
+    it is the opt-in ``"catalog_nz"``.
     """
     pooled = (
         {}
@@ -1996,6 +2061,7 @@ def model(
     pop_z_horizon=None,
     selection_redshift_prior=None,
     selection_nz_dz=None,
+    selection_nz_table=None,
 ) -> Analysis:
     """Construct an ordinary spectral, catalog, or bright-siren analysis.
 
@@ -2329,8 +2395,11 @@ def model(
     with each galaxy weighted by its weight over the total weight of its
     pixel. It reads the galaxies' redshifts as exact (``sigma_kde``,
     ``delta``, and the redshift errors do not enter it); the PE side is
-    unchanged and the injections' sky positions are not read. The plan
-    records them (``ParameterPlan.catalog_model``).
+    unchanged and the injections' sky positions are not read.
+    ``selection_nz_table=(z_edges, counts)`` supplies that histogram, with
+    the same weighting, for a catalog that holds only a subset of the
+    survey's pixels; its upper edge must be one of ``z_edges``. The plan
+    records them (``ParameterPlan.catalog_model``, the table by digest).
     """
     if cosmology is None:
         cosmology = Cosmology()
@@ -2366,7 +2435,11 @@ def model(
                 "catalog_sky_weighting='conditional': a field-weighted complete "
                 "catalog gives a galaxy-free row no hosts"
             )
-        if selection_redshift_prior is not None or selection_nz_dz is not None:
+        if (
+            selection_redshift_prior is not None
+            or selection_nz_dz is not None
+            or selection_nz_table is not None
+        ):
             raise ValueError(
                 "selection_redshift_prior applies only to completeness='complete' "
                 "with catalog_sky_weighting='conditional'"
@@ -2442,6 +2515,7 @@ def model(
             count_ratio_window=count_ratio_window,
             selection_redshift_prior=selection_redshift_prior,
             selection_nz_dz=selection_nz_dz,
+            selection_nz_table=selection_nz_table,
         )
     block = _survey_block(redshift, catalog_priors)
     fcat_labels = {label for label, *_ in block if label.startswith("fcat_")}
