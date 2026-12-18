@@ -28,6 +28,8 @@ from darksirens.analysis import (
     catalog_kernel_pins_active,
     catalog_label_suffix,
     kernel_pin_applies,
+    selection_nz_record,
+    selection_nz_z_max,
 )
 from darksirens.catalog.compact import compact_pe_selection_catalog
 from darksirens.catalog.completeness import (
@@ -70,6 +72,7 @@ from darksirens.likelihood.hierarchical import (
     spectral_siren_log_likelihood,
 )
 from darksirens.population import ensure_pairing_grid_covers, get_model
+from darksirens.selection.catalog_nz import CatalogNz, catalog_nz_density
 from darksirens.selection.gw import (
     DEFAULT_MAX_LIKELIHOOD_VARIANCE,
     DEFAULT_SELECTION_MC_CORRECTION,
@@ -591,6 +594,8 @@ class BoundAnalysis:
     selection_mc_correction: str = DEFAULT_SELECTION_MC_CORRECTION
     # Opt-in tabulated selection integral (selection.log_mu_table.LogMuTable).
     log_mu_table: Any = None
+    # The catalog n(z) of selection_redshift_prior="catalog_nz"; None otherwise.
+    selection_nz: Any = None
     # model_operands, with the arrays of the log mu table when one is bound.
     _traced_operands: Any = field(init=False, repr=False, compare=False)
     _log_likelihood: Any = field(init=False, repr=False, compare=False)
@@ -608,6 +613,7 @@ class BoundAnalysis:
         if isinstance(self.analysis.redshift, FieldCatalogMixtureRedshift):
             _require_admissible_mixture_pins(self.analysis, self.model_operands)
         _require_bound_operands(self)
+        _require_selection_nz(self)
         if self.kernel_pin is not None:
             _require_admissible_kernel_pin(
                 self.analysis, self.catalog, self.kernel_pin, self.z_depth
@@ -944,6 +950,8 @@ class BoundAnalysis:
             )
 
         if isinstance(self.analysis.redshift, CompleteCatalogRedshift):
+            if self.selection_nz is not None:
+                ordinary_common["selection_nz"] = self.selection_nz
             return complete_catalog_siren_log_likelihood(
                 cosmology,
                 catalog_params,
@@ -1180,6 +1188,52 @@ def _require_bound_operands(bound) -> None:
                 + ("none" if operands is None else f"{type(operands).__name__} operands")
                 + "; bind the analysis with bind_analysis"
             )
+
+
+def _require_selection_nz(bound) -> None:
+    """Refuse a binding whose catalog n(z) is not the one its analysis builds.
+
+    Parameters
+    ----------
+    bound : BoundAnalysis
+        Binding to check.
+
+    Raises
+    ------
+    ValueError
+        If the analysis's redshift model and plan disagree on the prior, or
+        the binding's ``selection_nz`` differs from :func:`_bind_selection_nz`
+        of its analysis.
+    """
+    analysis = bound.analysis
+    recorded = {
+        key: value
+        for key, value in analysis.parameters.catalog_model_settings.items()
+        if key.startswith("selection_")
+    }
+    if recorded != selection_nz_record(analysis.redshift):
+        raise ValueError(
+            "the redshift model of the analysis and its ParameterPlan disagree on "
+            "selection_redshift_prior; build the analysis with ds.model"
+        )
+    want = _bind_selection_nz(analysis)
+    nz = bound.selection_nz
+    if want is None and nz is None:
+        return
+    if (
+        want is not None
+        and isinstance(nz, CatalogNz)
+        and nz.z_max == want.z_max
+        and np.array_equal(nz.z_centers, want.z_centers)
+        and np.array_equal(nz.density, want.density)
+    ):
+        return
+    raise ValueError(
+        f"the analysis {'has' if want is not None else 'has no'} "
+        "selection_redshift_prior='catalog_nz', but this BoundAnalysis "
+        f"{'does not carry its' if want is not None else 'carries a'} catalog n(z); "
+        "bind the analysis with bind_analysis"
+    )
 
 
 def _trace_settings():
@@ -1890,6 +1944,49 @@ def _placeholder_selection(events, table):
     )
 
 
+def _bind_selection_nz(analysis) -> CatalogNz | None:
+    """Build the catalog n(z) of a ``"catalog_nz"`` analysis.
+
+    Parameters
+    ----------
+    analysis : Analysis
+        Analysis being bound.
+
+    Returns
+    -------
+    CatalogNz or None
+        The n(z) of the catalog up to
+        :func:`~darksirens.analysis.selection_nz_z_max`. ``None`` for every
+        other analysis.
+
+    Raises
+    ------
+    ValueError
+        If no horizon is set and the catalog holds galaxies above its ``z_depth``.
+    """
+    redshift = analysis.redshift
+    if (
+        not isinstance(redshift, CompleteCatalogRedshift)
+        or redshift.selection_redshift_prior != "catalog_nz"
+    ):
+        return None
+    z_max = selection_nz_z_max(redshift, analysis.parameters.z_horizons)
+    catalog = redshift.catalog.catalog
+    if not analysis.parameters.z_horizons:
+        # The PE samples pair with every galaxy, so the n(z) must not stop below one.
+        z = np.asarray(catalog.zgals)
+        real = np.arange(z.shape[1])[None, :] < np.asarray(catalog.ngals)[:, None]
+        if np.any(real & (np.asarray(catalog.wgals) > 0) & (z > z_max)):
+            raise ValueError(
+                f"the catalog holds galaxies above its z_depth = {z_max}, which the PE "
+                "samples pair with but the catalog n(z) would leave out; set pop_z_horizon, "
+                "or selection_z_horizon if no event is detectable beyond it"
+            )
+    return catalog_nz_density(
+        catalog.zgals, catalog.wgals, catalog.ngals, z_max=z_max, dz=redshift.selection_nz_dz
+    )
+
+
 def bind_analysis(
     analysis: Analysis,
     *,
@@ -1995,6 +2092,7 @@ def bind_analysis(
     sky_use = _injection_sky_use(analysis)
     if sky_use is not None:
         require_selection_sky(injections, sky_use)
+    selection_nz = _bind_selection_nz(analysis)
     # Per-store gates only compare each file against the model. The pairing
     # contract is what makes numerator and denominator the same estimand.
     require_matching_contract(events, injections)
@@ -2150,6 +2248,7 @@ def bind_analysis(
         pe_event_block=pe_event_block,
         kernel_pin=kernel_pin,
         log_mu_table=log_mu_table,
+        selection_nz=selection_nz,
         **lowp,
     )
 

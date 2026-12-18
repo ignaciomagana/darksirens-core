@@ -18,6 +18,7 @@ from darksirens.cosmology.volume import log_comoving_volume_prior
 from darksirens.gw.types import GWEvent
 from darksirens.population import pop_model_parser
 from darksirens.population.angular import get_angular_model
+from darksirens.selection.catalog_nz import log_catalog_nz_prior
 from darksirens.selection.gw import (
     DEFAULT_MAX_LIKELIHOOD_VARIANCE,
     DEFAULT_SELECTION_MC_CORRECTION,
@@ -795,6 +796,7 @@ def complete_catalog_siren_log_likelihood(
     selection_z_horizon: float | None = None,
     pop_z_horizon: float | None = None,
     tabulated_selection=None,
+    selection_nz=None,
 ):
     """Complete-catalog conditional siren likelihood with explicit empty policy.
 
@@ -803,6 +805,10 @@ def complete_catalog_siren_log_likelihood(
     :class:`~darksirens.selection.log_mu_table.LogMuTable`. It replaces the
     injection estimate of the selection integral and its effective sample
     size, which the guards and ``selection_mc_correction`` then read.
+
+    ``selection_nz`` (default ``None``: the per-pixel catalog prior) is a
+    :class:`~darksirens.selection.catalog_nz.CatalogNz`, the injections'
+    redshift prior in place of the per-pixel one. The PE side is unchanged.
     """
 
     from darksirens.catalog.models import (
@@ -811,7 +817,11 @@ def complete_catalog_siren_log_likelihood(
     )
 
     state_pe = build_complete_catalog_prior_state(cosmology, catalog_params, catalog_pe)
-    state_sel = build_complete_catalog_prior_state(cosmology, catalog_params, catalog_sel)
+    state_sel = (
+        build_complete_catalog_prior_state(cosmology, catalog_params, catalog_sel)
+        if selection_nz is None
+        else None
+    )
 
     def prior_pe(z, pix, catalog):
         return eval_complete_catalog_prior_state_vmap(
@@ -819,6 +829,8 @@ def complete_catalog_siren_log_likelihood(
         )
 
     def prior_sel(z, pix, catalog):
+        if selection_nz is not None:
+            return log_catalog_nz_prior(z, selection_nz)
         return eval_complete_catalog_prior_state_vmap(
             z, pix, state_sel, catalog, empty_policy=empty_policy
         )
