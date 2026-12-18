@@ -215,8 +215,9 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   redshift horizon, else the catalog's `z_depth`, and zero above. Each galaxy
   is weighted by its weight over the total weight of its pixel, so every pixel
   counts equally, as in the per-pixel prior. The n(z) reads the redshifts as
-  exact: `sigma_kde`, `delta`, and the redshift errors do not enter it, so it
-  matches the PE side only when they are small against the bins. With no
+  exact: binding raises `ValueError` unless `sigma_kde` is fixed and `delta`
+  is fixed at 0, and warns (`RuntimeWarning`) when `sigma_kde` combined with
+  the largest galaxy redshift error exceeds the bin width. With no
   horizon set, a catalog with galaxies above its `z_depth` raises
   `ValueError`. `selection_nz_table=(z_edges, counts)` supplies the histogram,
   with the same weighting, for a catalog that holds only a subset of the

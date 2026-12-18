@@ -1982,7 +1982,8 @@ def _bind_selection_nz(analysis) -> CatalogNz | None:
     Raises
     ------
     ValueError
-        If no horizon is set and the catalog holds galaxies above its ``z_depth``.
+        If ``sigma_kde`` is not fixed, ``delta`` is not fixed at 0, or no
+        horizon is set and the catalog holds galaxies above its ``z_depth``.
     """
     redshift = analysis.redshift
     if (
@@ -1990,6 +1991,12 @@ def _bind_selection_nz(analysis) -> CatalogNz | None:
         or redshift.selection_redshift_prior != "catalog_nz"
     ):
         return None
+    fixed_survey = dict(analysis.parameters.fixed_survey)
+    if "sigma_kde" not in fixed_survey or fixed_survey.get("delta") != 0.0:
+        raise ValueError(
+            "the catalog n(z) takes galaxy redshifts as exact: fix sigma_kde and "
+            "set delta to 0 with fixed_survey"
+        )
     z_max = selection_nz_z_max(redshift, analysis.parameters.z_horizons)
     catalog = redshift.catalog.catalog
     if not analysis.parameters.z_horizons:
@@ -2007,6 +2014,38 @@ def _bind_selection_nz(analysis) -> CatalogNz | None:
     return catalog_nz_density(
         catalog.zgals, catalog.wgals, catalog.ngals, z_max=z_max, dz=redshift.selection_nz_dz
     )
+
+
+def _warn_kernel_wider_than_nz_bins(analysis, nz) -> None:
+    """Warn when the PE side's redshift kernel is wider than the bins of the catalog n(z).
+
+    Parameters
+    ----------
+    analysis : Analysis
+        A ``"catalog_nz"`` analysis.
+    nz : CatalogNz
+        Its catalog n(z).
+
+    Warns
+    -----
+    RuntimeWarning
+        If ``sigma_kde`` combined with the largest galaxy redshift error
+        exceeds the narrowest bin.
+    """
+    catalog = analysis.redshift.catalog.catalog
+    dzgals = np.asarray(catalog.dzgals)
+    real = np.arange(dzgals.shape[1])[None, :] < np.asarray(catalog.ngals)[:, None]
+    sigma_kde = dict(analysis.parameters.fixed_survey)["sigma_kde"]
+    kernel_width = float(np.hypot(sigma_kde, np.max(np.abs(dzgals[real]), initial=0.0)))
+    bin_width = float(np.min(np.diff(nz.z_centers), initial=nz.z_max))
+    if kernel_width > bin_width:
+        warnings.warn(
+            f"the PE side smooths galaxy redshifts by up to {kernel_width:.3g} (sigma_kde "
+            f"and the redshift errors), wider than the catalog n(z) bins ({bin_width:.3g}); "
+            "the selection term reads the redshifts as exact, so the two terms differ",
+            RuntimeWarning,
+            stacklevel=3,
+        )
 
 
 def bind_analysis(
@@ -2115,6 +2154,8 @@ def bind_analysis(
     if sky_use is not None:
         require_selection_sky(injections, sky_use)
     selection_nz = _bind_selection_nz(analysis)
+    if selection_nz is not None:
+        _warn_kernel_wider_than_nz_bins(analysis, selection_nz)
     # Per-store gates only compare each file against the model. The pairing
     # contract is what makes numerator and denominator the same estimand.
     require_matching_contract(events, injections)

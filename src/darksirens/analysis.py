@@ -2393,9 +2393,9 @@ def model(
     of ``round(z_max / selection_nz_dz)`` equal bins (default width 0.005) up
     to ``z_max``, the smaller set horizon, else the catalog's ``z_depth``,
     with each galaxy weighted by its weight over the total weight of its
-    pixel. It reads the galaxies' redshifts as exact (``sigma_kde``,
-    ``delta``, and the redshift errors do not enter it); the PE side is
-    unchanged and the injections' sky positions are not read.
+    pixel. It reads the galaxies' redshifts as exact, so ``sigma_kde`` must
+    be fixed and ``delta`` fixed at 0; the PE side is unchanged and the
+    injections' sky positions are not read.
     ``selection_nz_table=(z_edges, counts)`` supplies that histogram, with
     the same weighting, for a catalog that holds only a subset of the
     survey's pixels; its upper edge must be one of ``z_edges``. The plan

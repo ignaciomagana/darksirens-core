@@ -31,14 +31,15 @@ HORIZON = 0.2
 SLOPE = LABELS[1]
 
 
-def _complete(**kwargs):
+def _complete(catalog=None, fixed_survey=None, **kwargs):
     """Return a model with a complete catalog and the given settings."""
     return model(
         cosmology=COSMOLOGY,
         population=Population(MODEL, fixed=TAIL),
+        catalog=_catalog() if catalog is None else catalog,
         completeness="complete",
-        fixed_survey={"sigma_kde": 0.01},
-        **{"catalog": _catalog(), **kwargs},
+        fixed_survey=fixed_survey or {"sigma_kde": 0.01, "delta": 0.0},
+        **kwargs,
     )
 
 
@@ -51,7 +52,7 @@ def _nz_analysis(**kwargs):
 def _theta(analysis, H0=70.0, slope_shift=0.0):
     """Return a parameter vector with the given H0, slope shift, and the fiducial values for
     the other parameters."""
-    values = {"H0": H0, "delta": 0.0, **FIDUCIALS}
+    values = {"H0": H0, **FIDUCIALS}
     values[SLOPE] += slope_shift
     return np.array([values[label] for label in analysis.parameters.labels])
 
@@ -200,8 +201,8 @@ def test_bound_log_mu_is_the_catalog_nz_injection_sum():
 
 
 def test_catalog_nz_refusals_at_binding():
-    """Check that the per-pixel prior and an anisotropic model still need injection sky
-    positions, and that a binding rebuilt with another n(z), analysis, or plan is refused."""
+    """Check the refusals of sampled or shifted redshifts and of missing sky positions, the
+    wide-kernel warning, and that a binding rebuilt with another n(z) or plan is refused."""
     events, injections = _stores()
     with pytest.raises(RuntimeError, match="carries no injection sky positions"):
         bind_analysis(
@@ -211,7 +212,14 @@ def test_catalog_nz_refusals_at_binding():
         bind_analysis(
             _nz_analysis(angular="dipole"), events=events, injections=_without_sky(injections)
         )
-    bound = bind_analysis(_nz_analysis(), events=events, injections=injections)
+    # The fixture's kernel (sigma_kde and the redshift errors) is wider than the bins.
+    with pytest.warns(RuntimeWarning, match="wider than the catalog n\\(z\\) bins"):
+        bound = bind_analysis(_nz_analysis(), events=events, injections=injections)
+    for fixed_survey in ({"sigma_kde": 0.01}, {"delta": 0.0}, {"sigma_kde": 0.01, "delta": 0.01}):
+        with pytest.raises(ValueError, match="takes galaxy redshifts as exact"):
+            bind_analysis(
+                _nz_analysis(fixed_survey=fixed_survey), events=events, injections=injections
+            )
     default = bind_analysis(_complete(), events=events, injections=injections)
     for rebuilt in (
         lambda: dataclasses.replace(bound, selection_nz=None),
