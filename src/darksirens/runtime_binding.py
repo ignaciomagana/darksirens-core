@@ -222,10 +222,16 @@ def _injection_sky_use(analysis: Analysis) -> str | None:
     A catalog analysis places every injection in a catalog pixel, and an
     anisotropic angular model weights it by its direction. A spectral or
     bright-siren analysis with an isotropic angular model reads neither (its
-    injections all sit in pixel 0).
+    injections all sit in pixel 0), and neither does a complete-catalog
+    analysis with ``selection_redshift_prior="catalog_nz"``.
     """
-    if not isinstance(analysis.redshift, (SpectralRedshift, BrightRedshift)):
-        return f"a catalog analysis ({type(analysis.redshift).__name__})"
+    redshift = analysis.redshift
+    sky_averaged = (
+        isinstance(redshift, CompleteCatalogRedshift)
+        and redshift.selection_redshift_prior == "catalog_nz"
+    )
+    if not sky_averaged and not isinstance(redshift, (SpectralRedshift, BrightRedshift)):
+        return f"a catalog analysis ({type(redshift).__name__})"
     if analysis.angular_model != "isotropic":
         return f"the angular model {analysis.angular_model!r}"
     return None
@@ -1201,9 +1207,10 @@ def _require_selection_nz(bound) -> None:
     Raises
     ------
     ValueError
-        If the analysis's redshift model and plan disagree on the prior, or
-        the binding's ``selection_nz`` differs from :func:`_bind_selection_nz`
-        of its analysis.
+        If the analysis's redshift model and plan disagree on the prior, the
+        binding's ``selection_nz`` differs from :func:`_bind_selection_nz` of
+        its analysis, or a per-pixel binding holds injections without a
+        catalog row.
     """
     analysis = bound.analysis
     recorded = {
@@ -1219,6 +1226,15 @@ def _require_selection_nz(bound) -> None:
     want = _bind_selection_nz(analysis)
     nz = bound.selection_nz
     if want is None and nz is None:
+        # A binding made for the catalog n(z) gives its injections row -1.
+        if isinstance(analysis.redshift, CompleteCatalogRedshift) and np.any(
+            np.asarray(bound.gw_selection.pixels) < 0
+        ):
+            raise ValueError(
+                "the injections of this BoundAnalysis have no catalog rows, as in a binding "
+                "made for selection_redshift_prior='catalog_nz', but the analysis uses the "
+                "per-pixel prior; bind the analysis with bind_analysis"
+            )
         return
     if (
         want is not None
@@ -2152,10 +2168,16 @@ def bind_analysis(
         global_pe = ang2pix_ring(
             catalog_store.nside, events.columns["ra"], events.columns["dec"]
         )
-        global_sel = ang2pix_ring(
-            catalog_store.nside,
-            injections.columns["ra"],
-            injections.columns["dec"],
+        # The catalog n(z) selection prior places no injection in a pixel, so
+        # the catalog view holds the PE pixels only.
+        global_sel = (
+            np.empty(0, dtype=np.asarray(global_pe).dtype)
+            if sky_use is None
+            else ang2pix_ring(
+                catalog_store.nside,
+                injections.columns["ra"],
+                injections.columns["dec"],
+            )
         )
         # z_max: a real galaxy beyond the redshift grid, in any row of the
         # store, is refused here (validate_catalog says why).
@@ -2178,7 +2200,11 @@ def bind_analysis(
         # kernel sum runs over a redshift window of its row, sized here.
         catalog = _with_kernel_window(analysis, catalog)
         pe_pixels = views.pe_sample_to_row
-        sel_pixels = views.selection_sample_to_row
+        sel_pixels = (
+            np.full(np.shape(injections.columns["dL"]), -1, dtype=np.int32)
+            if sky_use is None
+            else views.selection_sample_to_row
+        )
         selection_completeness = (
             isinstance(analysis.redshift, IncompleteCatalogRedshift)
             and analysis.redshift.selection is not None

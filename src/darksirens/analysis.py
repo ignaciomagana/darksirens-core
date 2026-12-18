@@ -2329,7 +2329,7 @@ def model(
     with each galaxy weighted by its weight over the total weight of its
     pixel. It reads the galaxies' redshifts as exact (``sigma_kde``,
     ``delta``, and the redshift errors do not enter it); the PE side is
-    unchanged. The plan
+    unchanged and the injections' sky positions are not read. The plan
     records them (``ParameterPlan.catalog_model``).
     """
     if cosmology is None:
