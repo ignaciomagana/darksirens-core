@@ -2,19 +2,25 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from darksirens import Population
-from darksirens.catalog.host_draws import HostDraws, build_host_draws
+from darksirens.catalog.host_draws import build_host_draws
 from darksirens.cosmology.distances import dL_of_z, z_of_dL
 from darksirens.gw.types import GWEvent
-from darksirens.inference.run_fingerprint import likelihood_options_semantic
+from darksirens.inference.run_fingerprint import (
+    likelihood_options_semantic,
+    stated_likelihood_options,
+)
 from darksirens.likelihood.host_sum import HostSum, host_log_weights, reduce_host_events
 from darksirens.runtime_binding import bind_analysis
+from darksirens.selection.log_mu_table import log_mu_table_settings
 
-from test_log_mu_table import _analysis, _table
+from test_log_mu_table import ALL_POP, _table
 from test_partial_fixing import COSMOLOGY, FIDUCIALS, MODEL, TAIL, _catalog, _stores, model
 
 # Turn off the variance guard when binding: the events from ``_stores`` have so few
@@ -24,21 +30,30 @@ NO_CAP = {"max_likelihood_variance": 1e6}
 BOUNDS = {"H0": (60.0, 80.0), "Om0": (0.3075, 0.3075), "w0": (-1.0, -1.0), "wa": (0.0, 0.0)}
 
 
-def _complete(**kwargs):
-    """Return a complete-catalog analysis with the default cosmology and population."""
-    return model(
+def _exact_catalog():
+    """Return the test catalog with every redshift error set to zero."""
+    store = _catalog()
+    exact = store.catalog._replace(dzgals=np.zeros_like(store.catalog.dzgals))
+    return dataclasses.replace(store, catalog=exact)
+
+
+def _complete(population=None, **kwargs):
+    """Return a complete-catalog analysis with exact galaxy redshifts and the catalog n(z)
+    selection prior."""
+    options = dict(
         cosmology=COSMOLOGY,
-        population=Population(MODEL, fixed=TAIL),
-        catalog=_catalog(),
+        population=population or Population(MODEL, fixed=TAIL),
+        catalog=_exact_catalog(),
         completeness="complete",
-        fixed_survey={"sigma_kde": 0.01},
-        **kwargs,
+        fixed_survey={"delta": 0.0, "sigma_kde": 0.0},
+        selection_redshift_prior="catalog_nz",
     )
+    return model(**{**options, **kwargs})
 
 
 def _theta(analysis, H0=70.0):
     """Return a parameter vector at a set cosmology and population."""
-    values = {"H0": H0, "delta": 0.0, **FIDUCIALS}
+    values = {"H0": H0, **FIDUCIALS}
     return np.array([values[label] for label in analysis.parameters.labels])
 
 
@@ -76,6 +91,13 @@ def test_host_draws_are_frozen_windowed_and_weighted():
     sky = {0.09: 0.75, 0.10: 0.75, 0.11: 0.75, 0.095: 0.25, 0.105: 0.25}
     expect = np.array([sky[round(v, 3)] * share[round(v, 3)] for v in values])
     np.testing.assert_allclose(counts / counts.sum(), expect, atol=0.01)
+    # A galaxy 3 Mpc beyond the farthest PE sample is within 4 kernel widths of it.
+    fixed = {**BOUNDS, "H0": (70.0, 70.0)}
+    dL = np.array([[440.0, 450.0, 460.0, 470.0]])
+    z_far = np.array([[float(z_of_dL(473.0, 70.0, 0.3075, -1.0, 0.0))]])
+    args = (z_far, np.ones((1, 1)), np.ones(1, int), np.zeros(4, int), dL, fixed, 1, 4)
+    assert build_host_draws(*args, n_draw=8).n_available[0] == 1
+    assert build_host_draws(*args, n_draw=8, bandwidth=0.0).n_available[0] == 0
 
 
 def test_host_draws_respect_the_population_horizon():
@@ -138,7 +160,7 @@ def test_hosts_see_the_pe_samples_of_their_own_row_and_both_errors_count():
     def evidence(dL_s, row_s, n_draw, seed):
         draws = build_host_draws(
             z_g[:, None], np.ones((2, 1)), np.ones(2, int), row_s.ravel(), dL_s,
-            BOUNDS, len(dL_s), n_s, n_draw=n_draw, seed=seed,
+            BOUNDS, len(dL_s), n_s, n_draw=n_draw, seed=seed, bandwidth=0.3,
         )
         flat = jnp.zeros(dL_s.size)
         event = GWEvent(
@@ -184,51 +206,37 @@ def test_bound_host_sum_is_finite_over_H0():
     )
     assert float(guarded(_theta(analysis))) == -np.inf
     # With a log mu table, the events come from the host sum and log mu from the table.
-    analysis, host_sum, theta = _analysis("complete"), HostSum(n_draw=64), np.array([70.0])
-    bound = bind_analysis(analysis, events=events, injections=injections, host_sum=host_sum, **NO_CAP)
-    both = bind_analysis(
-        analysis, events=events, host_sum=host_sum, log_mu_table=_table("complete"), **NO_CAP
+    analysis = _complete(Population(MODEL, fixed=ALL_POP))
+    host_sum, theta = HostSum(n_draw=64), np.array([70.0])
+    table = dataclasses.replace(
+        _table("complete"), fixed=analysis.parameters.fixed_values(),
+        settings=log_mu_table_settings(analysis),
     )
+    bound = bind_analysis(
+        analysis, events=events, injections=injections, host_sum=host_sum, **NO_CAP
+    )
+    both = bind_analysis(analysis, events=events, host_sum=host_sum, log_mu_table=table, **NO_CAP)
     got = both.diagnostics(theta)
     np.testing.assert_array_equal(
         got.event_log_evidence, bound.diagnostics(theta).event_log_evidence
     )
-    np.testing.assert_allclose(float(got.log_mu), float(_table().log_mu[3]), rtol=1e-12)
+    np.testing.assert_allclose(float(got.log_mu), float(table.log_mu[3]), rtol=1e-12)
     np.testing.assert_allclose(
         float(both.as_pytree_callable()(theta)), float(both(theta)), rtol=1e-12
     )
+    # The fingerprint and the saved result record the host sum only when it is set.
+    record = likelihood_options_semantic(both)["host_sum"]
+    assert record["n_draw"] == 64 and len(record["draws_digest"]) == 64
+    assert stated_likelihood_options(both)["host_sum"] == record
+    assert "log_mu_table" in stated_likelihood_options(both)
+    plain = bind_analysis(analysis, events=events, injections=injections)
+    assert "host_sum" not in likelihood_options_semantic(plain)
+    assert "host_sum" not in stated_likelihood_options(plain)
 
 
-def test_precomputed_draws_equal_bind_time_draws():
-    """Check that given draws reproduce the likelihood and the digest."""
-    events, injections = _stores()
-    analysis = _complete()
-    built = bind_analysis(
-        analysis, events=events, injections=injections, host_sum=HostSum(n_draw=64, seed=7),
-        **NO_CAP,
-    )
-    draws = HostDraws(
-        z=np.asarray(built.host_draws[0]),
-        log_w=np.asarray(built.host_draws[1]),
-        row=np.asarray(built.host_draws[2]),
-        n_available=None,
-    )
-    given = bind_analysis(
-        analysis, events=events, injections=injections,
-        host_sum=HostSum(n_draw=64, draws=draws), **NO_CAP,
-    )
-    theta = _theta(analysis)
-    assert float(given(theta)) == float(built(theta))
-    a = likelihood_options_semantic(built)["host_sum"]
-    b = likelihood_options_semantic(given)["host_sum"]
-    assert a["draws_digest"] == b["draws_digest"]
-    assert "host_sum" not in likelihood_options_semantic(
-        bind_analysis(analysis, events=events, injections=injections)
-    )
-
-
-def test_host_sum_refuses_other_analyses_and_bad_draws():
-    """Check the errors for unsupported analyses and malformed settings."""
+def test_host_sum_refuses_other_analyses_and_bad_settings():
+    """Check the errors for unsupported analyses, catalogs, and settings, also when a
+    binding is rebuilt with ``dataclasses.replace``."""
     events, injections = _stores()
     spectral = model(cosmology=COSMOLOGY, population=Population(MODEL, fixed=TAIL))
     incomplete = model(
@@ -238,19 +246,41 @@ def test_host_sum_refuses_other_analyses_and_bad_draws():
     for analysis in (spectral, incomplete):
         with pytest.raises(ValueError, match="complete-catalog"):
             bind_analysis(analysis, events=events, injections=injections, host_sum=HostSum())
-    bad = HostDraws(
-        z=np.zeros((2, 5)), log_w=np.zeros((2, 5)), row=np.zeros((2, 5), int), n_available=None
+    # A volume prior in empty rows and a sampled catalog parameter are refused.
+    with pytest.raises(ValueError, match="empty_policy"):
+        bind_analysis(
+            _complete(empty_policy="volume"), events=events, injections=injections,
+            host_sum=HostSum(),
+        )
+    # The selection prior must be the catalog n(z).
+    with pytest.raises(ValueError, match="needs selection_redshift_prior='catalog_nz'"):
+        bind_analysis(
+            _complete(selection_redshift_prior="catalog"), events=events, injections=injections,
+            host_sum=HostSum(),
+        )
+    # Galaxy redshifts must be exact: delta and sigma_kde 0, and no redshift errors.
+    for survey in ({"sigma_kde": 0.0}, {"delta": 0.0, "sigma_kde": 0.01}):
+        with pytest.raises(ValueError, match="takes galaxy redshifts as exact"):
+            bind_analysis(
+                _complete(fixed_survey=survey), events=events, injections=injections,
+                host_sum=HostSum(),
+            )
+    with pytest.raises(ValueError, match="dzgals"):
+        bind_analysis(
+            _complete(catalog=_catalog()), events=events, injections=injections,
+            host_sum=HostSum(),
+        )
+    # A rebuilt binding is checked as bind_analysis checks it.
+    bound = bind_analysis(
+        _complete(), events=events, injections=injections, host_sum=HostSum(n_draw=8)
     )
+    with pytest.raises(ValueError, match="empty_policy"):
+        dataclasses.replace(bound, analysis=_complete(empty_policy="volume"))
     with pytest.raises(ValueError, match="host draws"):
-        bind_analysis(
-            _complete(), events=events, injections=injections,
-            host_sum=HostSum(n_draw=5, draws=bad),
-        )
-    with pytest.raises(TypeError, match="HostDraws"):
-        bind_analysis(
-            _complete(), events=events, injections=injections,
-            host_sum=HostSum(n_draw=5, draws=(bad.z, bad.log_w)),
-        )
+        dataclasses.replace(bound, host_sum=HostSum(n_draw=9))
+    plain = bind_analysis(_complete(), events=events, injections=injections)
+    with pytest.raises(ValueError, match="no host_draws"):
+        dataclasses.replace(plain, host_sum=HostSum(n_draw=8))
     with pytest.raises(ValueError, match="n_draw"):
         HostSum(n_draw=0)
     with pytest.raises(ValueError, match="bandwidth"):
@@ -262,10 +292,12 @@ def test_host_sum_draws_follow_the_population_horizon():
     events, injections = _stores()
     z_pe = np.asarray(z_of_dL(np.asarray(events.columns["dL"]), 70.0, 0.3075, -1.0, 0.0))
     horizon = float(np.median(z_pe))
-    bound = bind_analysis(
-        _complete(pop_z_horizon=horizon), events=events, injections=injections,
-        host_sum=HostSum(n_draw=64, seed=0),
-    )
+    # Events beyond the horizon have no hosts, which binding warns about by name.
+    with pytest.warns(RuntimeWarning, match="no catalog galaxy"):
+        bound = bind_analysis(
+            _complete(pop_z_horizon=horizon), events=events, injections=injections,
+            host_sum=HostSum(n_draw=64, seed=0),
+        )
     z = np.asarray(bound.host_draws[0])
     finite = np.isfinite(np.asarray(bound.host_draws[1]))
     assert np.all(z[finite] <= horizon)
