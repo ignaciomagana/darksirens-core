@@ -488,8 +488,8 @@ def stated_likelihood_options(source) -> dict:
     (``"farr"`` included), ``compute_dtype`` (``"float64"`` for the default
     program), ``max_likelihood_variance`` and ``selection_neff_soft_guard``.
     It is what a result records, so a saved result says which likelihood made
-    it; it never enters a fingerprint. A ``log_mu_table`` is stated when one is
-    set, as the fingerprint records it.
+    it; it never enters a fingerprint. A ``log_mu_table`` and a ``host_sum``
+    are stated when set, as the fingerprint records them.
     """
 
     from darksirens._selection_forms import (
@@ -530,7 +530,9 @@ def stated_likelihood_options(source) -> dict:
             _get("max_likelihood_variance", DEFAULT_MAX_LIKELIHOOD_VARIANCE)
         ),
         "selection_neff_soft_guard": bool(_get("selection_neff_soft_guard", False)),
-        **{name: semantic[name] for name in ("log_mu_table",) if name in semantic},
+        **{
+            name: semantic[name] for name in ("log_mu_table", "host_sum") if name in semantic
+        },
     }
 
 

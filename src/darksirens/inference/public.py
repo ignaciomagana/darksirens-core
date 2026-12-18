@@ -872,8 +872,8 @@ def infer(
             )
         if host_sum is not None:
             raise TypeError(
-                "host_sum must be omitted for an InferenceTarget; build the "
-                "target's likelihood with it instead"
+                "host_sum must be omitted for an InferenceTarget, which does not "
+                "support it"
             )
         if log_mu_table is not None:
             raise TypeError(
