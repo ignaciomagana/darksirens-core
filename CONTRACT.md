@@ -505,21 +505,27 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   evaluates each event's evidence as an average over catalog hosts instead of
   over its PE samples (`darksirens.likelihood.host_sum`). Each event's
   `HostSum.n_draw` hosts are drawn once, when the analysis is bound, from the
-  sky rows of the event's PE samples and the redshifts its PE distances reach
-  anywhere in the cosmology prior (below `pop_z_horizon` if one is set). A host
-  is drawn in proportion to the `1/p_pe`-weighted fraction of the event's PE
-  samples in its row times its share of the row's catalog weight. A host is
-  compared with the PE samples of its own row only, so each row keeps its own
-  distribution of PE distances, masses, and spins. A host's weight is the
-  PE distance density of its row at the host's distance, a Gaussian KDE of width
-  `HostSum.bandwidth` times the standard deviation of all the event's PE
-  distances, with the population model evaluated at the host's redshift. The
-  variance of each log evidence adds the Monte-Carlo errors of the PE samples
-  and of the host draws. `sigma_kde` and
-  `delta` do not enter the event evidences. The selection term is unchanged.
-  It applies to complete-catalog analyses with an isotropic angular model and
-  `compute_dtype=None` and raises `ValueError` for any other and `TypeError`
-  for an `InferenceTarget`. It can be combined with a `log_mu_table`.
+  sky rows of the event's PE samples and the redshifts its PE distances,
+  widened by 4 kernel widths, reach anywhere in the cosmology prior (below
+  `pop_z_horizon` if one is set). A host is drawn in proportion to the
+  `1/p_pe`-weighted fraction of the event's PE samples in its row times its
+  share of the row's catalog weight. A host is compared with the PE samples of
+  its own row only, so each row keeps its own distribution of PE distances,
+  masses, and spins. A host's weight is the PE distance density of its row at
+  the host's distance, a Gaussian KDE of width `HostSum.bandwidth` times the
+  `1/p_pe`-weighted standard deviation of all the event's PE distances, with
+  the population model evaluated at the host's redshift; the kernel smooths
+  the PE distance posterior by that width. The variance of each log evidence
+  adds the Monte-Carlo errors of the PE samples and of the host draws. Binding
+  warns (`RuntimeWarning`) when an event has no host in its redshift window.
+  The galaxy redshifts are read as exact in both terms, so binding raises
+  `ValueError` unless the analysis is a complete catalog with
+  `empty_policy="zero"`, `selection_redshift_prior="catalog_nz"`, `delta` and
+  `sigma_kde` fixed at 0, and no galaxy redshift errors, with an isotropic
+  angular model and `compute_dtype=None`. An `InferenceTarget` raises
+  `TypeError`. A binding rebuilt with `dataclasses.replace` is checked the
+  same way. It can be combined with a `log_mu_table` built under the same
+  analysis.
 - `infer(..., log_mu_table=None|LogMuTable|path)` (and `log_likelihood`,
   `bind_analysis`) reads `log mu` and its `N_eff` from a table
   (`darksirens.selection.log_mu_table`) instead of the injections, which must
