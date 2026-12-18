@@ -25,7 +25,8 @@ class HostDraws(NamedTuple):
         by its draw probability (see :func:`build_host_draws`); ``-inf`` for an
         event with no host in its window.
     row : array of int, shape (n_events, n_draw)
-        Catalog row of each drawn host.
+        Catalog row of each drawn host, numbered as the ``sample_to_row`` given
+        to :func:`build_host_draws`.
     n_available : array, shape (n_events,)
         Number of catalog galaxies each event's hosts were drawn from.
     """
@@ -78,7 +79,7 @@ def _corner_distance_tables(cosmo_bounds, n_z=30000):
     ]
 
 
-def _host_z_window(dL_event, z, corner_dL, z_max=None):
+def _host_z_window(dL_event, z, corner_dL, z_max=None, margin=0.0):
     """Calculate the redshift range one event's hosts are drawn from.
 
     Parameters
@@ -91,15 +92,17 @@ def _host_z_window(dL_event, z, corner_dL, z_max=None):
         Luminosity distance on ``z`` at each corner of the cosmology range.
     z_max : float, optional
         Upper limit on the range.
+    margin : float, default 0
+        Distance added on each side of the range of PE distances.
 
     Returns
     -------
     z_lo, z_hi : float
-        Lowest and highest redshift that the event's PE distances reach at
-        any corner.
+        Lowest and highest redshift that the event's PE distances, widened by
+        ``margin``, reach at any corner.
     """
-    d_lo = float(np.min(dL_event))
-    d_hi = float(np.max(dL_event))
+    d_lo = float(np.min(dL_event)) - margin
+    d_hi = float(np.max(dL_event)) + margin
     z_lo = min(float(np.interp(d_lo, dL, z)) for dL in corner_dL)
     z_hi = max(float(np.interp(d_hi, dL, z)) for dL in corner_dL)
     if z_max is not None:
@@ -121,6 +124,7 @@ def build_host_draws(
     z_max=None,
     seed=0,
     prior_wt=None,
+    bandwidth=0.15,
 ) -> HostDraws:
     """Draw each event's hosts in proportion to sky posterior times catalog weight.
 
@@ -151,6 +155,10 @@ def build_host_draws(
         Random seed of the draws.
     prior_wt : array, shape (n_events * nsamp,), optional
         PE prior density at each PE sample. Defaults to a uniform prior.
+    bandwidth : float, default 0.15
+        KDE bandwidth of the host sum, as a fraction of the weighted standard
+        deviation of the event's PE distances. Each event's window is widened
+        by 4 kernel widths.
 
     Returns
     -------
@@ -193,8 +201,12 @@ def build_host_draws(
         if not p_row.sum() > 0.0:
             continue
         p_row = p_row / p_row.sum()
-        # Redshift window that the PE distances reach anywhere in the cosmology prior.
-        z_lo, z_hi = _host_z_window(dL[i], z_tab, corner_dL, z_max=z_max)
+        # Width of the host sum's distance kernel for this event.
+        w = w_pe[i] / w_pe[i].sum()
+        h = bandwidth * np.sqrt(np.sum(w * (dL[i] - np.sum(w * dL[i])) ** 2))
+        # Redshift window that the PE distances reach anywhere in the cosmology prior,
+        # widened by 4 kernel widths so that no host with kernel weight is left out.
+        z_lo, z_hi = _host_z_window(dL[i], z_tab, corner_dL, z_max=z_max, margin=4.0 * h)
         if not z_hi > z_lo:
             continue
         zr = zg[rows]
