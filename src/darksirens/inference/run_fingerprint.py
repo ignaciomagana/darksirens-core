@@ -455,7 +455,6 @@ def likelihood_options_semantic(source) -> dict:
             "seed": int(host.seed),
         }
         draws = _get("host_draws", None)
-        draws = host.draws if draws is None else draws
         if draws is not None:
             entry["draws_digest"] = host_draws_digest(*draws[:3])
         out["host_sum"] = entry

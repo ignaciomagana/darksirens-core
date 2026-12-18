@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import math
-from typing import Any
 
 import jax
 import jax.numpy as jnp
@@ -40,16 +39,12 @@ class HostSum:
     bandwidth : float, default 0.15
         Default KDE bandwidth to use for constructing the PE distance likelihoods.
     seed : int, default 0
-        Random seed of the host draws. Not used when ``draws`` is given.
-    draws : HostDraws, optional
-        Precomputed host draws of shape ``(n_events, n_draw)``. By default
-        the hosts are drawn when the analysis is bound.
+        Random seed of the host draws.
     """
 
     n_draw: int = 4000
     bandwidth: float = DEFAULT_HOST_KDE_BANDWIDTH
     seed: int = 0
-    draws: Any = None
 
     def __post_init__(self):
         if isinstance(self.n_draw, bool) or int(self.n_draw) < 1:

@@ -37,7 +37,7 @@ from darksirens.catalog.completeness import (
     build_pooled_count_ratio_cache,
 )
 from darksirens.catalog.geometry import ang2pix_ring
-from darksirens.catalog.host_draws import HostDraws, build_host_draws
+from darksirens.catalog.host_draws import build_host_draws
 from darksirens.catalog.redshift import (
     _ZMAX,
     PinnedCatalogKernel,
@@ -657,6 +657,7 @@ class BoundAnalysis:
                     what=f"this BoundAnalysis's {name}",
                     angular_model=self.analysis.angular_model,
                 )
+        _require_host_sum(self)
         if self.log_mu_table is not None:
             object.__setattr__(self, "log_mu_table", _require_log_mu_table(self))
         operands = self.model_operands
@@ -2094,8 +2095,104 @@ def _sampled_cosmology_bounds(analysis) -> dict[str, tuple[float, float]]:
     return bounds
 
 
+def _require_host_sum_analysis(analysis, host_sum, catalog, compute_dtype) -> None:
+    """Refuse a host sum that the analysis or its catalog does not support.
+
+    Parameters
+    ----------
+    analysis : Analysis
+        Analysis being bound.
+    host_sum : HostSum
+        Settings of the host sum.
+    catalog : GalaxyCatalog or None
+        Catalog rows read by the analysis.
+    compute_dtype : str or None
+        Resolved reduced precision, which must be ``None``.
+
+    Raises
+    ------
+    TypeError
+        If ``host_sum`` has the wrong type.
+    ValueError
+        If the analysis or its catalog is not supported.
+    """
+    if not isinstance(host_sum, HostSum):
+        raise TypeError("host_sum must be a darksirens.likelihood.host_sum.HostSum")
+    if not isinstance(analysis.redshift, CompleteCatalogRedshift):
+        raise ValueError(
+            "the host-sum PE estimator applies to complete-catalog analyses only: "
+            "it replaces the catalog prior by a sum over catalogued hosts, which "
+            "has no missing-host term"
+        )
+    if analysis.redshift.empty_policy != "zero":
+        raise ValueError(
+            "the host-sum PE estimator supports empty_policy='zero' only: a catalog "
+            "row without galaxies has no hosts to sum over"
+        )
+    # The host sum takes each galaxy's redshift as exact, so the selection term must too.
+    if analysis.redshift.selection_redshift_prior != "catalog_nz":
+        raise ValueError(
+            "the host-sum PE estimator needs selection_redshift_prior='catalog_nz': the "
+            "per-pixel selection prior of exact redshifts is a comb that the injections "
+            "cannot sample"
+        )
+    fixed_survey = dict(analysis.parameters.fixed_survey)
+    if fixed_survey.get("delta") != 0.0 or fixed_survey.get("sigma_kde") != 0.0:
+        raise ValueError(
+            "the host-sum PE estimator takes galaxy redshifts as exact: set delta and "
+            "sigma_kde to 0 with fixed_survey"
+        )
+    real = np.arange(np.shape(catalog.dzgals)[1])[None, :] < np.asarray(catalog.ngals)[:, None]
+    if np.any(np.asarray(catalog.dzgals)[real] != 0.0):
+        raise ValueError(
+            "the host-sum PE estimator takes galaxy redshifts as exact: the catalog's "
+            "redshift errors (dzgals) must all be 0"
+        )
+    if analysis.angular_model != "isotropic" or compute_dtype is not None:
+        raise ValueError(
+            "the host-sum PE estimator supports the isotropic float64 program only"
+        )
+
+
+def _require_host_sum(bound) -> None:
+    """Refuse a binding whose host sum does not fit its analysis or its draws.
+
+    Parameters
+    ----------
+    bound : BoundAnalysis
+        Binding being made, by ``bind_analysis`` or by ``dataclasses.replace``.
+
+    Raises
+    ------
+    TypeError
+        If ``host_sum`` has the wrong type.
+    ValueError
+        If the analysis is not supported or the draws do not match the binding.
+    """
+    if bound.host_sum is None:
+        if bound.host_draws is not None:
+            raise ValueError("this BoundAnalysis has host_draws but no host_sum")
+        return
+    _require_host_sum_analysis(bound.analysis, bound.host_sum, bound.catalog, bound.compute_dtype)
+    if bound.host_draws is None:
+        raise ValueError(
+            "this BoundAnalysis has host_sum but no host_draws; bind it with "
+            "bind_analysis(..., host_sum=...)"
+        )
+    shape = (bound.n_events, bound.host_sum.n_draw)
+    z, log_w, row = bound.host_draws
+    if not (tuple(z.shape) == tuple(log_w.shape) == tuple(row.shape) == shape):
+        raise ValueError(
+            f"host draws must be {shape} arrays, got {tuple(z.shape)}, "
+            f"{tuple(log_w.shape)}, and {tuple(row.shape)}"
+        )
+    n_rows = int(np.shape(bound.catalog.ngals)[0])
+    if int(jnp.min(row)) < 0 or int(jnp.max(row)) >= n_rows:
+        raise ValueError(f"host draw rows must be in [0, {n_rows})")
+
+
 def _bind_host_sum(analysis, host_sum, events, views, compute_dtype):
-    """Check a host-sum request and return its draws.
+    """Check a host-sum request and draw its hosts.
 
     Parameters
     ----------
@@ -2114,61 +2211,41 @@ def _bind_host_sum(analysis, host_sum, events, views, compute_dtype):
     -------
     z, log_w, row : array, shape (n_events, n_draw)
         Redshift, log weight, and catalog row of each draw.
-
-    Raises
-    ------
-    TypeError
-        If ``host_sum`` or its ``draws`` has the wrong type.
-    ValueError
-        If the analysis is not supported or the draws have the wrong shape.
     """
-    if not isinstance(host_sum, HostSum):
-        raise TypeError("host_sum must be a darksirens.likelihood.host_sum.HostSum")
-    if not isinstance(analysis.redshift, CompleteCatalogRedshift):
-        raise ValueError(
-            "the host-sum PE estimator applies to complete-catalog analyses only: "
-            "it replaces the catalog prior by a sum over catalogued hosts, which "
-            "has no missing-host term"
+    _require_host_sum_analysis(
+        analysis, host_sum, None if views is None else views.catalog, compute_dtype
+    )
+    n_events = int(events.n_events)
+    draws = build_host_draws(
+        views.catalog.zgals,
+        views.catalog.wgals,
+        views.catalog.ngals,
+        views.pe_sample_to_row,
+        events.columns["dL"],
+        _sampled_cosmology_bounds(analysis),
+        n_events,
+        int(events.nsamp),
+        n_draw=host_sum.n_draw,
+        z_max=dict(analysis.parameters.z_horizons).get("pop_z_horizon"),
+        seed=host_sum.seed,
+        prior_wt=events.prior_wt,
+        bandwidth=host_sum.bandwidth,
+    )
+    # Name the events that have no host, since their evidence is zero everywhere.
+    empty = np.flatnonzero(np.asarray(draws.n_available) == 0)
+    if empty.size:
+        names = events.event_names or range(n_events)
+        warnings.warn(
+            f"host_sum: {empty.size} event(s) have no catalog galaxy in their redshift "
+            f"window, so the likelihood is -inf: {[names[i] for i in empty]}",
+            RuntimeWarning,
+            stacklevel=3,
         )
-    if analysis.angular_model != "isotropic" or compute_dtype is not None:
-        raise ValueError(
-            "the host-sum PE estimator supports the isotropic float64 program only"
-        )
-    draws = host_sum.draws
-    if draws is not None and not isinstance(draws, HostDraws):
-        raise TypeError(
-            "HostSum.draws must be a darksirens.catalog.host_draws.HostDraws, "
-            f"got {type(draws).__name__}"
-        )
-    n_events, nsamp = int(events.n_events), int(events.nsamp)
-    if draws is None:
-        horizons = dict(analysis.parameters.z_horizons)
-        draws = build_host_draws(
-            views.catalog.zgals,
-            views.catalog.wgals,
-            views.catalog.ngals,
-            views.pe_sample_to_row,
-            events.columns["dL"],
-            _sampled_cosmology_bounds(analysis),
-            n_events,
-            nsamp,
-            n_draw=host_sum.n_draw,
-            z_max=horizons.get("pop_z_horizon"),
-            seed=host_sum.seed,
-            prior_wt=events.prior_wt,
-        )
-    z = np.asarray(draws.z, dtype=np.float64)
-    log_w = np.asarray(draws.log_w, dtype=np.float64)
-    row = np.asarray(draws.row)
-    if z.shape != (n_events, host_sum.n_draw) or log_w.shape != z.shape or row.shape != z.shape:
-        raise ValueError(
-            f"host draws must be ({n_events}, {host_sum.n_draw}) arrays, got "
-            f"{z.shape}, {log_w.shape}, and {row.shape}"
-        )
-    n_rows = int(np.shape(views.catalog.ngals)[0])
-    if not np.issubdtype(row.dtype, np.integer) or row.min() < 0 or row.max() >= n_rows:
-        raise ValueError(f"host draw rows must be integers in [0, {n_rows})")
-    return jnp.asarray(z), jnp.asarray(log_w), jnp.asarray(row, dtype=jnp.int32)
+    return (
+        jnp.asarray(draws.z, dtype=jnp.float64),
+        jnp.asarray(draws.log_w, dtype=jnp.float64),
+        jnp.asarray(draws.row, dtype=jnp.int32),
+    )
 
 
 def bind_analysis(
