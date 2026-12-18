@@ -206,6 +206,28 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   default `"zero"` is the frozen behavior; `"volume"` is the explicit opt-in
   robustness approximation. `empty_policy` is illegal with any other
   composition.
+- `model(..., completeness="complete", selection_redshift_prior="catalog_nz",
+  selection_nz_dz=0.005, selection_nz_table=None)` (opt-in; default
+  `"catalog"`, the per-pixel catalog prior) weights the injections by the
+  catalog's sky-averaged n(z) (`darksirens.selection.catalog_nz`): a
+  histogram of `round(z_max / selection_nz_dz)` equal bins, interpolated
+  linearly between bin centers, on `[0, z_max]`, `z_max` the smaller set
+  redshift horizon, else the catalog's `z_depth`, and zero above. Each galaxy
+  is weighted by its weight over the total weight of its pixel, so every pixel
+  counts equally, as in the per-pixel prior. The n(z) reads the redshifts as
+  exact: `sigma_kde`, `delta`, and the redshift errors do not enter it, so it
+  matches the PE side only when they are small against the bins. With no
+  horizon set, a catalog with galaxies above its `z_depth` raises
+  `ValueError`. `selection_nz_table=(z_edges, counts)` supplies the histogram,
+  with the same weighting, for a catalog that holds only a subset of the
+  survey's pixels (without it the n(z) is that of the loaded pixels); `z_max`
+  must be one of its edges. The PE side is unchanged.
+  The injections' sky positions are not read, so a selection store without
+  `ra` and `dec` binds (an anisotropic angular model still needs them). Any of
+  the three options outside a conditional complete catalog raises
+  `ValueError`. `ParameterPlan.catalog_model` records the prior with its bin
+  width or the table's digest, and so do the run fingerprint and
+  `log_mu_table_settings`; the default plan is unchanged.
 - `model(..., completeness="selection", selection=..., row_fraction=None)`
   (opt-in) completes an incomplete catalog with an explicit
   magnitude-selection model instead of the per-row count ratio. `selection`
