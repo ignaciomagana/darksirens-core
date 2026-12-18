@@ -329,6 +329,8 @@ def parameter_plan_semantic(plan) -> dict:
 #     correction, so a "none" run must not resume a "farr" checkpoint.  It is
 #     recorded unless it is "farr", the default until 2026-10-31, so a default
 #     binding records "none" and a binding under "farr" keeps its old digest.
+#   * host_sum replaces the average over PE samples by one over drawn hosts.  It is
+#     recorded with its settings and the digest of its draws.
 #   * log_mu_table reads the selection integral and its N_eff from a table
 #     instead of the injections.  It is recorded as the digest of the table's
 #     axes, nodes, values, errors, fixed values, and settings.  A binding names
@@ -355,6 +357,7 @@ _LIKELIHOOD_VALUE_OPTIONS = (
     "max_likelihood_variance",
     "selection_neff_soft_guard",
     "selection_mc_correction",
+    "host_sum",
     "log_mu_table",
 )
 
@@ -442,6 +445,19 @@ def likelihood_options_semantic(source) -> dict:
         out["selection_neff_soft_guard"] = True
         if not isinstance(source, Mapping) and _is_one_catalog_field(source):
             out["one_catalog_field_density"] = "normalised"
+    host = _get("host_sum", None)
+    if host is not None:
+        from darksirens.likelihood.host_sum import host_draws_digest
+
+        entry = {
+            "n_draw": int(host.n_draw),
+            "bandwidth": float(host.bandwidth),
+            "seed": int(host.seed),
+        }
+        draws = _get("host_draws", None)
+        if draws is not None:
+            entry["draws_digest"] = host_draws_digest(*draws[:3])
+        out["host_sum"] = entry
     table = _get("log_mu_table", None)
     if table is not None:
         from darksirens.selection.log_mu_table import (
@@ -472,8 +488,8 @@ def stated_likelihood_options(source) -> dict:
     (``"farr"`` included), ``compute_dtype`` (``"float64"`` for the default
     program), ``max_likelihood_variance`` and ``selection_neff_soft_guard``.
     It is what a result records, so a saved result says which likelihood made
-    it; it never enters a fingerprint. A ``log_mu_table`` is stated when one is
-    set, as the fingerprint records it.
+    it; it never enters a fingerprint. A ``log_mu_table`` and a ``host_sum``
+    are stated when set, as the fingerprint records them.
     """
 
     from darksirens._selection_forms import (
@@ -514,7 +530,9 @@ def stated_likelihood_options(source) -> dict:
             _get("max_likelihood_variance", DEFAULT_MAX_LIKELIHOOD_VARIANCE)
         ),
         "selection_neff_soft_guard": bool(_get("selection_neff_soft_guard", False)),
-        **{name: semantic[name] for name in ("log_mu_table",) if name in semantic},
+        **{
+            name: semantic[name] for name in ("log_mu_table", "host_sum") if name in semantic
+        },
     }
 
 

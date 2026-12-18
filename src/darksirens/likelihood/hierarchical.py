@@ -27,6 +27,7 @@ from darksirens.selection.gw import (
 )
 
 from .event import reduce_pe_events
+from .host_sum import DEFAULT_HOST_KDE_BANDWIDTH, reduce_host_events
 from .weights import log_sample_weight, log_sample_weight_branches, prepare_population
 
 
@@ -442,9 +443,16 @@ def _ordinary_hierarchical_likelihood(
     branch_populations=None,
     selection_z_horizon: float | None = None,
     pop_z_horizon: float | None = None,
+    host_draws=None,
+    host_kde_bandwidth: float = DEFAULT_HOST_KDE_BANDWIDTH,
     tabulated_selection=None,
 ):
     """Shared PE/selection reduction for explicit ordinary redshift models.
+
+    ``host_draws`` (default ``None``) is a ``(z, log_w, row)`` tuple of frozen
+    ``(n_events, n_draw)`` host draws: the per-event evidences are then the
+    host sum (:mod:`darksirens.likelihood.host_sum`) and the PE redshift prior
+    is not evaluated.  The selection term is unchanged.
 
     With ``compute_dtype`` (already resolved, not ``None``), the PE and
     selection weights are evaluated in that dtype with the redshift priors
@@ -588,14 +596,29 @@ def _ordinary_hierarchical_likelihood(
         sky_log_weight_fn=angular_weight,
         tabulated_selection=tabulated_selection,
     )
-    event_lls, event_vars = reduce_pe_events(
-        gw_pe,
-        n_events,
-        nsamp,
-        pe_weight,
-        pe_event_block=pe_event_block,
-        sky_log_weight_fn=angular_weight,
-    )
+    if host_draws is None:
+        event_lls, event_vars = reduce_pe_events(
+            gw_pe,
+            n_events,
+            nsamp,
+            pe_weight,
+            pe_event_block=pe_event_block,
+            sky_log_weight_fn=angular_weight,
+        )
+    else:
+        if angular_weight is not None or compute_dtype is not None:
+            raise ValueError(
+                "the host-sum PE estimator supports the isotropic float64 program only"
+            )
+        host_z, host_log_w, host_row = host_draws
+        event_lls, event_vars = reduce_host_events(
+            gw_pe, jnp.asarray(host_z), jnp.asarray(host_log_w), jnp.asarray(host_row),
+            n_events, nsamp, pop_params, log_p_pop,
+            zgrid=distance_zgrid, dL_grid=dL_grid,
+            pop_z_horizon=_check_z_horizon("pop_z_horizon", pop_z_horizon),
+            kde_bandwidth=host_kde_bandwidth,
+            pe_event_block=pe_event_block,
+        )
     selection_ll = selection_log_correction(
         log_mu,
         n_eff,
@@ -795,10 +818,15 @@ def complete_catalog_siren_log_likelihood(
     return_diagnostics: bool = False,
     selection_z_horizon: float | None = None,
     pop_z_horizon: float | None = None,
+    host_draws=None,
+    host_kde_bandwidth: float = DEFAULT_HOST_KDE_BANDWIDTH,
     tabulated_selection=None,
     selection_nz=None,
 ):
     """Complete-catalog conditional siren likelihood with explicit empty policy.
+
+    ``host_draws`` and ``host_kde_bandwidth`` select the host-sum PE estimator
+    (see :func:`_ordinary_hierarchical_likelihood`).
 
     ``tabulated_selection`` (default ``None``: the sum over ``gw_sel``) is the
     pair ``(log_mu, n_eff)`` read from a
@@ -854,6 +882,8 @@ def complete_catalog_siren_log_likelihood(
         angular_params=angular_params,
         selection_z_horizon=selection_z_horizon,
         pop_z_horizon=pop_z_horizon,
+        host_draws=host_draws,
+        host_kde_bandwidth=host_kde_bandwidth,
         tabulated_selection=tabulated_selection,
     )
 

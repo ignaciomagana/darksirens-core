@@ -427,6 +427,11 @@ user typed them rather than as a silent `-inf`:
   misspelling, or another surface's name such as `bind_analysis`'s
   `selection_neff_soft_guard`) raises `TypeError` with the right spelling or
   the closest match, before anything is bound.
+- `ds.infer(..., host_sum=HostSum())` (or `ds.log_likelihood`,
+  `bind_analysis`; `darksirens.likelihood.host_sum`) evaluates the event
+  evidences of a complete-catalog analysis as averages over catalog hosts
+  instead of over PE samples. It avoids the noise of sampling a catalog prior
+  with narrow redshift peaks.
 - `ds.infer(..., log_mu_table=path)` (or `ds.log_likelihood`,
   `bind_analysis`) reads `log mu` from a table on a parameter grid
   (`darksirens.selection.log_mu_table`) instead of the injections, for

@@ -109,7 +109,7 @@ on the root surface: it is for companions and diagnostics that need the
 physical parameters behind a coordinate vector (see "Parameter decoding"
 below). `log_likelihood(analysis, *, events, injections=None, ...)` returns the
 bound likelihood `infer` samples (a callable `theta -> log L`, a
-`BoundAnalysis`), bound through the same code path with the same seven
+`BoundAnalysis`), bound through the same code path with the same eight
 likelihood options; `selection_neff_guard="auto"` is the hard guard there.
 `save_result(path, result, *, labels=None)` writes an `infer` result through
 `atomic_result_hdf5` and `write_dead_point_datasets`
@@ -486,7 +486,7 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
 - `infer(..., selection_neff_guard="auto"|"hard"|"soft",
   max_likelihood_variance=None, sel_batch_size=None, pe_event_block=None,
   compute_dtype=None, selection_mc_correction=None,
-  log_mu_table=None)` are likelihood options,
+  host_sum=None, log_mu_table=None)` are likelihood options,
   never sampler options. `auto` resolves to `soft` for NumPyro and `hard`
   otherwise. They are refused for an `InferenceTarget`.
   `selection_mc_correction` is the form of the selection Monte-Carlo term:
@@ -501,6 +501,31 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   `selection_neff_soft_guard` and the command-line names `resume` and
   `checkpoint_interval` included, raises `TypeError` before anything is
   bound, naming `infer`'s spelling or the closest match.
+- `infer(..., host_sum=None|HostSum)` (and `log_likelihood`, `bind_analysis`)
+  evaluates each event's evidence as an average over catalog hosts instead of
+  over its PE samples (`darksirens.likelihood.host_sum`). Each event's
+  `HostSum.n_draw` hosts are drawn once, when the analysis is bound, from the
+  sky rows of the event's PE samples and the redshifts its PE distances,
+  widened by 4 kernel widths, reach anywhere in the cosmology prior (below
+  `pop_z_horizon` if one is set). A host is drawn in proportion to the
+  `1/p_pe`-weighted fraction of the event's PE samples in its row times its
+  share of the row's catalog weight. A host is compared with the PE samples of
+  its own row only, so each row keeps its own distribution of PE distances,
+  masses, and spins. A host's weight is the PE distance density of its row at
+  the host's distance, a Gaussian KDE of width `HostSum.bandwidth` times the
+  `1/p_pe`-weighted standard deviation of all the event's PE distances, with
+  the population model evaluated at the host's redshift; the kernel smooths
+  the PE distance posterior by that width. The variance of each log evidence
+  adds the Monte-Carlo errors of the PE samples and of the host draws. Binding
+  warns (`RuntimeWarning`) when an event has no host in its redshift window.
+  The galaxy redshifts are read as exact in both terms, so binding raises
+  `ValueError` unless the analysis is a complete catalog with
+  `empty_policy="zero"`, `selection_redshift_prior="catalog_nz"`, `delta` and
+  `sigma_kde` fixed at 0, and no galaxy redshift errors, with an isotropic
+  angular model and `compute_dtype=None`. An `InferenceTarget` raises
+  `TypeError`. A binding rebuilt with `dataclasses.replace` is checked the
+  same way. It can be combined with a `log_mu_table` built under the same
+  analysis.
 - `infer(..., log_mu_table=None|LogMuTable|path)` (and `log_likelihood`,
   `bind_analysis`) reads `log mu` and its `N_eff` from a table
   (`darksirens.selection.log_mu_table`) instead of the injections, which must
@@ -588,6 +613,8 @@ likelihood options; `selection_neff_guard="auto"` is the hard guard there.
   (padding rows carry `-inf` weight and `Ndraw` is unchanged) and move the
   value by floating-point reassociation only (within the pinned 1e-12
   relative contract; 4e-16 on the DESI P12.4 target).
+  A binding with a `host_sum` adds its settings and the digest of its draws
+  (`host_draws_digest`), an entry only when it is set.
   A binding with a `log_mu_table` adds the table's digest
   (`log_mu_table_digest`), an entry only when a table is bound: existing
   digests are unchanged.
